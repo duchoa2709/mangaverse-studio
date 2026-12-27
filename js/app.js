@@ -187,7 +187,8 @@ async function navigateTo(route, payload = null) {
     if (!isStoryPublished(story) && !canEditAndTranslate(user)) return navigateTo('library');
     await renderStoryDetailView(mainView, story.id, {
       onBack: () => navigateTo('library'),
-      onReadChapter: (sid, chIdx) => openStoryById(sid, chIdx),
+      onReadChapter: (sid, chIdx) => openStoryById(sid, chIdx, 'read'),
+      onEditChapter: (sid, chIdx) => openStoryById(sid, chIdx, 'edit'),
     });
   } else if (route === 'settings') {
     return navigateTo('admin', { tab: 'ai' });
@@ -196,7 +197,8 @@ async function navigateTo(route, payload = null) {
     await renderAccountDashboard(mainView, {
       onProfileUpdated: () => refreshAuthHeader(),
       onOpenDetail: openStoryDetailById,
-      onReadChapter: openStoryById,
+      onReadChapter: (sid, chIdx) => openStoryById(sid, chIdx, 'read'),
+      onEditChapter: (sid, chIdx) => openStoryById(sid, chIdx, 'edit'),
       onLogout: async () => {
         await saveSettings({ currentUserId: null });
         showToast('Đã đăng xuất.', 'info');
@@ -230,22 +232,25 @@ async function navigateTo(route, payload = null) {
     mainView.classList.add('full-bleed');
     const initialChapterIndex =
       typeof payload.chapterIndex === 'number' ? payload.chapterIndex : null;
+    const editMode = payload.mode === 'edit' && canEditAndTranslate(user);
     if (story.type === 'manga') {
       await renderMangaStudio(mainView, story.id, {
         initialChapterIndex,
-        onBack: () => navigateTo('library'),
+        editMode,
+        onBack: () => navigateTo('story-detail', { id: story.id }),
       });
     } else {
       await renderNovelReader(mainView, story.id, {
         initialChapterIndex,
-        onBack: () => navigateTo('library'),
+        editMode,
+        onBack: () => navigateTo('story-detail', { id: story.id }),
       });
     }
   }
 }
 
-async function openStoryById(id, chapterIndex = null) {
-  await navigateTo('story', { id, chapterIndex });
+async function openStoryById(id, chapterIndex = null, mode = 'read') {
+  await navigateTo('story', { id, chapterIndex, mode });
 }
 
 async function openStoryDetailById(id) {

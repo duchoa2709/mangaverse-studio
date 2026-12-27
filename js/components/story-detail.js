@@ -252,7 +252,8 @@ function openCoverLightbox(src, title = '') {
   };
 }
 
-export async function renderStoryDetailView(container, storyId, { onBack, onReadChapter }) {
+export async function renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter }) {
+  const openEdit = onEditChapter || onReadChapter;
   const [story, settings, currentUser] = await Promise.all([
     getStory(storyId),
     getSettings(),
@@ -473,7 +474,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
 
   // Open Studio directly for whole story (active chapter)
   container.querySelector('#openStudioDirectBtn')?.addEventListener('click', () => {
-    onReadChapter(story.id, currentChIdx);
+    openEdit(story.id, currentChIdx);
   });
 
   // Edit Whole Story Info (Title, Author, Lang, Tone, Tags, Summary, Delete)
@@ -584,7 +585,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
       await saveStory(story);
       close();
       showToast('Đã cập nhật toàn bộ thông tin truyện!', 'success');
-      renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+      renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
     });
   });
 
@@ -593,7 +594,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const chIdx = Number(btn.getAttribute('data-edit-ch'));
-      onReadChapter(story.id, chIdx);
+      openEdit(story.id, chIdx);
     });
   });
 
@@ -605,7 +606,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
       story.published ? `Đã xuất bản "${story.title}"!` : `Đã chuyển "${story.title}" về Bản nháp.`,
       story.published ? 'success' : 'info'
     );
-    renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+    renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
   });
 
   // Edit Main Cover
@@ -617,7 +618,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
         story.coverUrl = newUrl;
         await saveStory(story);
         showToast('Đã cập nhật ảnh bìa truyện chính!', 'success');
-        renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+        renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
       },
     });
   });
@@ -654,7 +655,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
       await saveStory(story);
       close();
       showToast('Đã cập nhật tóm tắt truyện!', 'success');
-      renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+      renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
     });
   });
 
@@ -674,7 +675,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
         });
         await saveStory(story);
         showToast(`Đã thêm "${title}"!`, 'success');
-        renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+        renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
       },
     });
   };
@@ -693,7 +694,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
           vol.coverUrl = newUrl;
           await saveStory(story);
           showToast(`Đã cập nhật ảnh bìa cho "${vol.title}"!`, 'success');
-          renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+          renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
         },
       });
     });
@@ -713,7 +714,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
           vol.coverUrl = coverUrl;
           await saveStory(story);
           showToast(`Đã cập nhật "${title}"!`, 'success');
-          renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+          renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
         },
       });
     });
@@ -733,7 +734,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
       });
       await saveStory(story);
       showToast(`Đã xóa "${vol.title}".`, 'info');
-      renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+      renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
     });
   });
 
@@ -753,7 +754,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
         const newIdx = story.chapters.length - 1;
         await saveStory(story);
         showToast(`Đã thêm Chương ${nextChNum}! Mở Studio để tải ảnh trang...`, 'success');
-        onReadChapter(story.id, newIdx);
+        openEdit(story.id, newIdx);
       } else {
         // Quick modal for Novel chapter in this Volume
         const modalRoot = document.getElementById('modalRoot');
@@ -805,7 +806,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
           await saveStory(story);
           close();
           showToast(`Đã thêm "${title}"!`, 'success');
-          renderStoryDetailView(container, storyId, { onBack, onReadChapter });
+          renderStoryDetailView(container, storyId, { onBack, onReadChapter, onEditChapter });
         });
       }
     });

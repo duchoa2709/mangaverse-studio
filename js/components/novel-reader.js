@@ -30,13 +30,13 @@ function openImageLightbox(src, caption = '') {
   };
 }
 
-export async function renderNovelReader(container, storyId, { initialChapterIndex = null, onBack }) {
+export async function renderNovelReader(container, storyId, { initialChapterIndex = null, editMode = false, onBack }) {
   let [story, settings, currentUser] = await Promise.all([getStory(storyId), getSettings(), getCurrentUser()]);
   if (!story) {
     onBack();
     return;
   }
-  const canEdit = canEditAndTranslate(currentUser);
+  const canEdit = Boolean(editMode && canEditAndTranslate(currentUser));
 
   const startChIdx =
     typeof initialChapterIndex === 'number'

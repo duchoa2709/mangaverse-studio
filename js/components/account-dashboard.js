@@ -29,7 +29,7 @@ function formatDate(ts) {
 
 export async function renderAccountDashboard(
   container,
-  { initialTab = 'profile', onProfileUpdated, onOpenDetail, onReadChapter, onLogout }
+  { initialTab = 'profile', onProfileUpdated, onOpenDetail, onReadChapter, onEditChapter, onLogout }
 ) {
   const [settings, currentUser, rawStories] = await Promise.all([
     getSettings(),
@@ -432,7 +432,9 @@ export async function renderAccountDashboard(
         b.addEventListener('click', () => onOpenDetail && onOpenDetail(b.getAttribute('data-ed-detail')))
       );
       body.querySelectorAll('[data-ed-studio]').forEach((b) =>
-        b.addEventListener('click', () => onReadChapter && onReadChapter(b.getAttribute('data-ed-studio'), 0))
+        b.addEventListener('click', () =>
+          (onEditChapter || onReadChapter)?.(b.getAttribute('data-ed-studio'), 0)
+        )
       );
     }
   };

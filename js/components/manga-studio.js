@@ -21,13 +21,13 @@ function esc(s = '') {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export async function renderMangaStudio(container, storyId, { initialChapterIndex = null, onBack }) {
+export async function renderMangaStudio(container, storyId, { initialChapterIndex = null, editMode = false, onBack }) {
   let [story, currentUser] = await Promise.all([getStory(storyId), getCurrentUser()]);
   if (!story) {
     onBack();
     return;
   }
-  const canEdit = canEditAndTranslate(currentUser);
+  const canEdit = Boolean(editMode && canEditAndTranslate(currentUser));
 
   // Backward-compatible Manga Chapters support
   if (!Array.isArray(story.chapters) || story.chapters.length === 0) {
