@@ -433,10 +433,11 @@ export async function renderAdminView(
 
         <div class="col-gap" style="padding:14px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border)">
           <strong style="font-size:13.5px">+ Tạo tài khoản thành viên mới</strong>
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
             <input id="addUserName" class="input" placeholder="Tên đăng nhập *" />
             <input id="addUserEmail" type="email" class="input" placeholder="Gmail (VD: user@gmail.com)" />
             <input id="addUserPass" type="password" class="input" placeholder="Mật khẩu (≥ 4 ký tự) *" />
+            <input id="addUserPassConfirm" type="password" class="input" placeholder="Xác nhận mật khẩu *" />
           </div>
           <div class="row-between">
             <div class="row-gap">
@@ -803,10 +804,15 @@ export async function renderAdminView(
     const username = container.querySelector('#addUserName').value.trim();
     const email = container.querySelector('#addUserEmail').value.trim().toLowerCase();
     const password = container.querySelector('#addUserPass').value;
+    const confirmPass = container.querySelector('#addUserPassConfirm').value;
     const allow18Plus = container.querySelector('#addUser18').checked;
     const canManageContent = container.querySelector('#addUserEdit').checked;
     if (!username || password.length < 4) {
       showToast('Nhập tên đăng nhập và mật khẩu (≥ 4 ký tự).', 'warning');
+      return;
+    }
+    if (password !== confirmPass) {
+      showToast('Mật khẩu và Xác nhận mật khẩu không khớp nhau.', 'warning');
       return;
     }
     const fresh = await getSettings();

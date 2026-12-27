@@ -120,6 +120,10 @@ export function openAuthModal({ initialTab = 'login', onAuthSuccess }) {
               <label>Mật khẩu *</label>
               <input id="regPass" type="password" class="input" required minlength="4" autocomplete="new-password" placeholder="Tối thiểu 4 ký tự" />
             </div>
+            <div class="field">
+              <label>Xác nhận mật khẩu *</label>
+              <input id="regConfirmPass" type="password" class="input" required minlength="4" autocomplete="new-password" placeholder="Nhập lại mật khẩu..." />
+            </div>
             <button type="submit" class="btn btn-primary" style="width:100%;margin-top:4px">Đăng ký tài khoản</button>
           </form>
         `
@@ -226,9 +230,14 @@ export function openAuthModal({ initialTab = 'login', onAuthSuccess }) {
       const username = modalRoot.querySelector('#regUser').value.trim();
       const email = modalRoot.querySelector('#regEmail').value.trim().toLowerCase();
       const password = modalRoot.querySelector('#regPass').value;
+      const confirmPass = modalRoot.querySelector('#regConfirmPass').value;
 
       if (!username || password.length < 4) {
         showToast('Tên đăng nhập không hợp lệ hoặc mật khẩu quá ngắn.', 'warning');
+        return;
+      }
+      if (password !== confirmPass) {
+        showToast('Mật khẩu và Xác nhận mật khẩu không khớp nhau.', 'warning');
         return;
       }
       if (!isValidGmail(email)) {

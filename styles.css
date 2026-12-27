@@ -685,6 +685,41 @@ html[data-theme="light"] .side-item.active {
   color: var(--text-muted);
 }
 
+/* Password input wrapper with Show/Hide eye toggle */
+.pw-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+.pw-wrap .input {
+  padding-right: 38px;
+}
+.pw-toggle-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+.pw-toggle-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+html[data-theme="light"] .pw-toggle-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+}
+
 /* Cards & Panels */
 .panel {
   background: var(--bg-elevated);
