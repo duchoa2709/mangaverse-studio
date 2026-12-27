@@ -1946,10 +1946,20 @@ html, body {
   .novel-layout.sidebar-collapsed,
   .studio-layout.reader-only.right-collapsed,
   .novel-layout.reader-only.right-collapsed {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
     height: auto;
     min-height: calc(100vh - 58px);
     overflow: visible;
+    width: 100%;
+    max-width: 100%;
+  }
+  .studio-sidebar,
+  .studio-inspector,
+  .studio-center,
+  .reader-right-dock {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
   }
   .studio-sidebar,
   .studio-inspector {
@@ -1963,6 +1973,11 @@ html, body {
     border-top: 1px solid var(--border);
     overflow: visible;
   }
+  .reader-dock-top,
+  .reader-comments-wrap {
+    max-width: 100%;
+    min-width: 0;
+  }
   .studio-layout.reader-only.right-collapsed .reader-right-dock,
   .novel-layout.reader-only.right-collapsed .reader-right-dock {
     display: none;
@@ -1974,15 +1989,19 @@ html, body {
     overflow: visible;
   }
   .canvas-stage {
-    padding: 10px 8px;
+    padding: 8px 6px !important;
     overflow-x: hidden;
+    width: 100%;
   }
+  .manga-scroll-stack,
   .manga-scroll-page {
     width: 100%;
-    max-width: 780px;
+    max-width: 100%;
+    min-width: 0;
   }
   .manga-scroll-page canvas {
     width: 100% !important;
+    max-width: 100% !important;
     height: auto !important;
   }
   .novel-reader-surface {
@@ -2192,5 +2211,19 @@ html, body {
   }
   .novel-reader-surface {
     padding: 18px 12px 56px;
+  }
+  .hud-btn,
+  .hud-avatar-btn {
+    width: 31px;
+    height: 31px;
+    font-size: 13px;
+  }
+  .hud-select {
+    height: 31px;
+    font-size: 12px;
+    padding: 0 6px;
+  }
+  .reader-hud-row {
+    gap: 4px;
   }
 }
