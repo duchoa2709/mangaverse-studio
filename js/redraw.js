@@ -27,15 +27,19 @@ export function loadImage(src) {
     });
 
   const isData = String(src || '').startsWith('data:');
+  const driveId = extractDriveId(src);
+  if (driveId) {
+    const driveUrl = `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`;
+    return attempt(driveUrl, false)
+      .catch(() => (driveUrl === src ? Promise.reject(new Error('Image load failed')) : attempt(src, false)))
+      .then((img) => {
+        imageCache.set(src, img);
+        return img;
+      });
+  }
+
   return attempt(src, !isData)
-    .catch(() => (isData ? Promise.reject() : attempt(src, false)))
-    .catch(() => {
-      const driveId = extractDriveId(src);
-      if (!driveId) throw new Error('Image load failed');
-      const alt = `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`;
-      if (alt === src) throw new Error('Image load failed');
-      return attempt(alt, false);
-    })
+    .catch(() => (isData ? Promise.reject(new Error('Image load failed')) : attempt(src, false)))
     .then((img) => {
       imageCache.set(src, img);
       return img;
@@ -91,19 +95,38 @@ function eraseOriginalTextInsideBubble(ctx, bubble, W, H) {
   const sh = Math.min(H - sy, bh + pad * 2);
   if (sw < 8 || sh < 8) return;
 
-  let imgData;
-  try {
-    imgData = ctx.getImageData(sx, sy, sw, sh);
-  } catch {
-    return;
-  }
-  const data = imgData.data;
-  const total = sw * sh;
-
   // Detect whether bubble interior is dark (white text on black bubble) or light (black text on white bubble)
   const isDarkBubble =
     bubble.fillMode === 'black' ||
     (bubble.color || '').toLowerCase() === '#ffffff';
+
+  let imgData;
+  try {
+    imgData = ctx.getImageData(sx, sy, sw, sh);
+  } catch {
+    // Cross-origin image (e.g. Google Drive) taints canvas so pixel-level getImageData is blocked.
+    // Fall back to a clean inset interior pill fill that covers original text while keeping the bubble outline intact.
+    const insetX = Math.max(2, bw * 0.05);
+    const insetY = Math.max(2, bh * 0.05);
+    const rx = bx + insetX;
+    const ry = by + insetY;
+    const rw = Math.max(4, bw - insetX * 2);
+    const rh = Math.max(4, bh - insetY * 2);
+    const radius = Math.min(rw, rh) * 0.34;
+    ctx.save();
+    ctx.fillStyle = isDarkBubble ? '#111111' : '#ffffff';
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(rx, ry, rw, rh, radius);
+    } else {
+      ctx.rect(rx, ry, rw, rh);
+    }
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  const data = imgData.data;
+  const total = sw * sh;
 
   // Classify each pixel as ink (1) or background (0)
   const isInk = new Uint8Array(total);

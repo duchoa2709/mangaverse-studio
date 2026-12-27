@@ -97,7 +97,7 @@ function openCoverEditorModal({ title, currentCoverUrl = '', onSave }) {
           <div id="covPreviewWrap" style="display:inline-block;width:165px;aspect-ratio:3/4;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:var(--bg-input)">
             ${
               draftUrl
-                ? `<img id="covPreviewImg" src="${esc(draftUrl)}" alt="" style="width:100%;height:100%;object-fit:cover" />`
+                ? `<img id="covPreviewImg" src="${esc(draftUrl)}" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover" />`
                 : `<div style="height:100%;display:grid;place-items:center;color:var(--text-dim);font-size:12px">Chưa có ảnh bìa</div>`
             }
           </div>
@@ -117,7 +117,7 @@ function openCoverEditorModal({ title, currentCoverUrl = '', onSave }) {
     const wrap = modalRoot.querySelector('#covPreviewWrap');
     if (!wrap) return;
     wrap.innerHTML = draftUrl
-      ? `<img id="covPreviewImg" src="${esc(draftUrl)}" alt="" style="width:100%;height:100%;object-fit:cover" />`
+      ? `<img id="covPreviewImg" src="${esc(draftUrl)}" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover" />`
       : `<div style="height:100%;display:grid;place-items:center;color:var(--text-dim);font-size:12px">Chưa có ảnh bìa</div>`;
   };
 
@@ -185,7 +185,7 @@ function openVolumeFormModal({ initialTitle = '', initialCover = '', isEdit = fa
           <div id="volCovPrev" style="display:inline-block;width:130px;aspect-ratio:3/4;border-radius:8px;overflow:hidden;border:1px solid var(--border);background:var(--bg-input)">
             ${
               draftCover
-                ? `<img src="${esc(draftCover)}" alt="" style="width:100%;height:100%;object-fit:cover" />`
+                ? `<img src="${esc(draftCover)}" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover" />`
                 : `<div style="height:100%;display:grid;place-items:center;color:var(--text-dim);font-size:11.5px">Chưa chọn bìa</div>`
             }
           </div>
@@ -202,7 +202,7 @@ function openVolumeFormModal({ initialTitle = '', initialCover = '', isEdit = fa
     const box = modalRoot.querySelector('#volCovPrev');
     if (!box) return;
     box.innerHTML = draftCover
-      ? `<img src="${esc(draftCover)}" alt="" style="width:100%;height:100%;object-fit:cover" />`
+      ? `<img src="${esc(draftCover)}" referrerpolicy="no-referrer" alt="" style="width:100%;height:100%;object-fit:cover" />`
       : `<div style="height:100%;display:grid;place-items:center;color:var(--text-dim);font-size:11.5px">Chưa chọn bìa</div>`;
   };
 
@@ -243,7 +243,7 @@ function openCoverLightbox(src, title = '') {
   modalRoot.innerHTML = `
     <div style="position:relative;max-width:90vw;max-height:90vh;text-align:center">
       <button id="closeCovLb" class="btn-icon" style="position:absolute;top:-14px;right:-14px;z-index:2">✕</button>
-      <img src="${esc(src)}" alt="${esc(title)}" style="max-width:86vw;max-height:82vh;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,0.75)" />
+      <img src="${esc(src)}" referrerpolicy="no-referrer" alt="${esc(title)}" style="max-width:86vw;max-height:82vh;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,0.75)" />
       ${title ? `<div style="margin-top:10px;color:#fff;font-weight:600">${esc(title)}</div>` : ''}
     </div>
   `;
