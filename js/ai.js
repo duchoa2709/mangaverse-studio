@@ -71,6 +71,10 @@ async function pingGeminiModel(apiKey, modelId) {
   });
 }
 
+function isTransientGeminiStatus(status) {
+  return status === 500 || status === 502 || status === 503 || status === 504;
+}
+
 export async function testGeminiConnection(apiKey, preferredModel = DEFAULT_GEMINI_MODEL) {
   const key = String(apiKey || '').trim();
   if (!key) throw new Error('Chưa nhập Gemini API Key.');
@@ -103,7 +107,11 @@ export async function testGeminiConnection(apiKey, preferredModel = DEFAULT_GEMI
   let lastErrText = '';
   let lastModel = '';
   for (const modelId of candidates) {
-    const res = await pingGeminiModel(key, modelId);
+    let res = await pingGeminiModel(key, modelId);
+    if (isTransientGeminiStatus(res.status)) {
+      await new Promise((r) => setTimeout(r, 1500));
+      res = await pingGeminiModel(key, modelId);
+    }
     if (res.ok) {
       return {
         ok: true,
@@ -120,13 +128,18 @@ export async function testGeminiConnection(apiKey, preferredModel = DEFAULT_GEMI
     lastErrText = errText;
     lastModel = modelId;
     lastError = `HTTP ${res.status} (${modelId}): ${errText.slice(0, 200)}`;
-    if (res.status === 404 || res.status === 429) {
-      // Model deprecated or quota exhausted on this model -> try next candidate
+    if (res.status === 404 || res.status === 429 || isTransientGeminiStatus(res.status)) {
+      // Model deprecated, quota exhausted, or temporarily overloaded -> try next candidate
       continue;
     }
   }
   if (lastStatus === 429) {
     throw new Error(formatGeminiQuotaError(lastErrText, lastModel));
+  }
+  if (isTransientGeminiStatus(lastStatus)) {
+    throw new Error(
+      `Máy chủ Google Gemini đang quá tải tạm thời (HTTP ${lastStatus} — high demand). Hãy đợi vài giây rồi thử lại.`
+    );
   }
   throw new Error(lastError || 'Không thể kết nối với bất kỳ model Gemini nào.');
 }
@@ -273,7 +286,17 @@ async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
   let activeModel = model || DEFAULT_GEMINI_MODEL;
   let res = await sendRequest(activeModel);
 
-  if (res.status === 404 || res.status === 429) {
+  // Temporary Google server overload (500/502/503/504) -> retry same model with exponential backoff
+  if (isTransientGeminiStatus(res.status)) {
+    const backoffDelays = [2000, 4000];
+    for (const delayMs of backoffDelays) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      res = await sendRequest(activeModel);
+      if (!isTransientGeminiStatus(res.status)) break;
+    }
+  }
+
+  if (res.status === 404 || res.status === 429 || isTransientGeminiStatus(res.status)) {
     const initialStatus = res.status;
     const errText = await res.text();
     let recovered = false;
@@ -290,7 +313,10 @@ async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
           res = fbRes;
           activeModel = fbModel;
           recovered = true;
-          await saveSettings({ geminiModel: fbModel }, { silent: true });
+          // Persist model switch only on permanent/quota errors (404/429), not temporary 503 spikes
+          if (initialStatus === 404 || initialStatus === 429) {
+            await saveSettings({ geminiModel: fbModel }, { silent: true });
+          }
           break;
         }
         if (fbRes.status === 401 || fbRes.status === 403) {
@@ -318,6 +344,11 @@ async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
     if (!recovered) {
       if (initialStatus === 429) {
         throw new Error(formatGeminiQuotaError(errText, activeModel));
+      }
+      if (isTransientGeminiStatus(initialStatus)) {
+        throw new Error(
+          `Máy chủ Google Gemini đang quá tải tạm thời (HTTP ${initialStatus} — high demand) dù đã tự thử lại nhiều lần. Hãy đợi vài giây rồi bấm dịch lại.`
+        );
       }
       throw new Error(`Lỗi Gemini API (404): ${errText.slice(0, 220)}`);
     }
