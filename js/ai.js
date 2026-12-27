@@ -99,6 +99,9 @@ export async function testGeminiConnection(apiKey, preferredModel = DEFAULT_GEMI
   }
 
   let lastError = '';
+  let lastStatus = 0;
+  let lastErrText = '';
+  let lastModel = '';
   for (const modelId of candidates) {
     const res = await pingGeminiModel(key, modelId);
     if (res.ok) {
@@ -113,11 +116,17 @@ export async function testGeminiConnection(apiKey, preferredModel = DEFAULT_GEMI
     if (res.status === 401 || res.status === 403) {
       throw new Error(`API Key không có quyền truy cập (HTTP ${res.status}): ${errText.slice(0, 200)}`);
     }
+    lastStatus = res.status;
+    lastErrText = errText;
+    lastModel = modelId;
     lastError = `HTTP ${res.status} (${modelId}): ${errText.slice(0, 200)}`;
-    if (res.status === 404) {
-      // Model deprecated / unavailable for new keys -> try next candidate
+    if (res.status === 404 || res.status === 429) {
+      // Model deprecated or quota exhausted on this model -> try next candidate
       continue;
     }
+  }
+  if (lastStatus === 429) {
+    throw new Error(formatGeminiQuotaError(lastErrText, lastModel));
   }
   throw new Error(lastError || 'Không thể kết nối với bất kỳ model Gemini nào.');
 }
@@ -201,6 +210,41 @@ function parseDataUrl(dataUrl) {
   return { mimeType: match[1], base64: match[2] };
 }
 
+function parseGeminiRetrySeconds(errText = '') {
+  const s = String(errText || '');
+  const m1 = s.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (m1) return Number(m1[1]);
+  const m2 = s.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (m2) return Number(m2[1]);
+  return null;
+}
+
+function isZeroQuotaError(errText = '') {
+  const s = String(errText || '');
+  return /limit:\s*0\b/i.test(s) || /"quotaValue"\s*:\s*"0"/i.test(s) || /free_tier.*0/i.test(s);
+}
+
+function formatGeminiQuotaError(errText = '', modelId = '') {
+  const retrySec = parseGeminiRetrySeconds(errText);
+  if (isZeroQuotaError(errText) || !retrySec) {
+    return `Gemini API đã hết hạn mức (HTTP 429 - ${modelId}). Lưu ý: gói thuê bao Google AI Pro trên web KHÔNG bao gồm hạn mức Gemini API — hãy kiểm tra quota hoặc bật thanh toán (Billing) tại Google AI Studio (aistudio.google.com/apikey), chọn model Flash-Lite khác, hoặc chuyển tạm sang Chế độ Demo trong Cài đặt AI.`;
+  }
+  return `Gemini API đang vượt giới hạn tốc độ/phút của gói miễn phí (HTTP 429 - ${modelId}). Hãy đợi khoảng ${Math.ceil(retrySec)} giây rồi bấm dịch lại, hoặc đổi sang model Flash-Lite.`;
+}
+
+function sortFallbackCandidates(modelIds = [], activeModel = '') {
+  const unique = modelIds.filter((id, idx, arr) => id && id !== activeModel && arr.indexOf(id) === idx);
+  const rank = (id) => {
+    const s = id.toLowerCase();
+    if (/flash-lite/.test(s)) return 0;
+    if (/flash/.test(s) && !DEPRECATED_MODELS.has(s)) return 1;
+    if (s === 'gemini-pro-latest') return 2;
+    if (/pro/.test(s) && !DEPRECATED_MODELS.has(s)) return 3;
+    return 4;
+  };
+  return unique.sort((a, b) => rank(a) - rank(b));
+}
+
 async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
   if (!apiKey) throw new Error('Chưa nhập Gemini API Key trong phần Cài đặt AI.');
   const parts = [{ text: prompt }];
@@ -229,13 +273,16 @@ async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
   let activeModel = model || DEFAULT_GEMINI_MODEL;
   let res = await sendRequest(activeModel);
 
-  if (res.status === 404) {
+  if (res.status === 404 || res.status === 429) {
+    const initialStatus = res.status;
     const errText = await res.text();
     let recovered = false;
+    let authError = null;
     try {
       const models = await fetchAvailableGeminiModels(apiKey);
-      const fallbackCandidates = [DEFAULT_GEMINI_MODEL, ...models.map((m) => m.id)].filter(
-        (id, idx, arr) => id && id !== activeModel && arr.indexOf(id) === idx
+      const fallbackCandidates = sortFallbackCandidates(
+        [DEFAULT_GEMINI_MODEL, ...models.map((m) => m.id)],
+        activeModel
       );
       for (const fbModel of fallbackCandidates.slice(0, 4)) {
         const fbRes = await sendRequest(fbModel);
@@ -246,9 +293,32 @@ async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
           await saveSettings({ geminiModel: fbModel }, { silent: true });
           break;
         }
+        if (fbRes.status === 401 || fbRes.status === 403) {
+          const authTxt = await fbRes.text();
+          authError = new Error(`API Key không có quyền truy cập (HTTP ${fbRes.status}): ${authTxt.slice(0, 200)}`);
+          break;
+        }
       }
     } catch {}
+    if (authError) throw authError;
+
+    // Temporary per-minute RPM limit -> wait retryDelay once (if <= 20s) and retry
+    if (!recovered && initialStatus === 429) {
+      const retrySec = parseGeminiRetrySeconds(errText);
+      if (!isZeroQuotaError(errText) && retrySec && retrySec > 0 && retrySec <= 20) {
+        await new Promise((r) => setTimeout(r, Math.ceil(retrySec * 1000) + 500));
+        const retryRes = await sendRequest(activeModel);
+        if (retryRes.ok) {
+          res = retryRes;
+          recovered = true;
+        }
+      }
+    }
+
     if (!recovered) {
+      if (initialStatus === 429) {
+        throw new Error(formatGeminiQuotaError(errText, activeModel));
+      }
       throw new Error(`Lỗi Gemini API (404): ${errText.slice(0, 220)}`);
     }
   }

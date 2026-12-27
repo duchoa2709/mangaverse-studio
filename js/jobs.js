@@ -152,6 +152,10 @@ export async function runMangaTranslationJob({ storyId, chapterIndex = null, pag
         }
       }
 
+      if (settings.provider === 'gemini' && i > 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+
       const result = await translateMangaPage({
         page,
         story: freshStory,
@@ -299,6 +303,10 @@ export async function runNovelTranslationJob({ storyId, chapterId, onChapterUpda
             newGlossary: chapter.demoPreset.newGlossary,
           }
         : null;
+
+      if (settings.provider === 'gemini' && c > 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
 
       const res = await translateNovelChunk({
         paragraphs: chunk,
