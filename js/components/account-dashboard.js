@@ -9,6 +9,7 @@ import {
   canView18Plus,
   isAdultStory,
   isStoryPublished,
+  getUserStoryProgress,
 } from '../db.js';
 import { showToast } from '../jobs.js';
 import { openAuthModal } from './auth-modal.js';
@@ -68,8 +69,9 @@ export async function renderAccountDashboard(
   });
 
   const readingHistory = visibleStories
-    .filter((s) => s.lastReadAt)
-    .sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0));
+    .map((s) => ({ story: s, prog: getUserStoryProgress(s, currentUser) }))
+    .filter((item) => Boolean(item.prog && item.prog.lastReadAt))
+    .sort((a, b) => (b.prog.lastReadAt || 0) - (a.prog.lastReadAt || 0));
 
   const myNotis = (settings.notifications || []).filter(
     (n) => !n.targetUserId || n.targetUserId === currentUser.id
@@ -112,18 +114,6 @@ export async function renderAccountDashboard(
             </div>
           </div>
           <button id="dashLogoutBtn" class="btn btn-danger btn-sm">Đăng xuất</button>
-        </div>
-
-        <!-- Account Dashboard Tabs -->
-        <div class="seg-tabs" style="align-self:flex-start;flex-wrap:wrap">
-          <button class="seg-tab ${activeTab === 'profile' ? 'active' : ''}" data-atab="profile">👤 Hồ sơ & Mật khẩu</button>
-          <button class="seg-tab ${activeTab === 'history' ? 'active' : ''}" data-atab="history">📖 Lịch sử đọc (${readingHistory.length})</button>
-          <button class="seg-tab ${activeTab === 'activity' ? 'active' : ''}" data-atab="activity">🔔 Thông báo & Bình luận${unreadNotis > 0 ? ` (${unreadNotis})` : ''}</button>
-          ${
-            canEdit
-              ? `<button class="seg-tab ${activeTab === 'editor' ? 'active' : ''}" data-atab="editor">✏️ Bảng Biên Tập (${rawStories.length})</button>`
-              : ''
-          }
         </div>
 
         <div id="accountTabBody"></div>
@@ -254,9 +244,9 @@ export async function renderAccountDashboard(
               ? `<div class="muted-xs">Bạn chưa đọc bộ truyện nào gần đây.</div>`
               : `<div class="col-gap" style="gap:10px">
                   ${readingHistory
-                    .map((s) => {
-                      const chIdx = s.progress?.currentChapterIndex || 0;
-                      const pct = s.progress?.percent || 0;
+                    .map(({ story: s, prog }) => {
+                      const chIdx = prog?.currentChapterIndex || 0;
+                      const pct = prog?.percent || 0;
                       return `
                       <div class="row-between" style="padding:10px 12px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border)">
                         <div class="row-gap" style="min-width:0;flex:1">
@@ -265,7 +255,7 @@ export async function renderAccountDashboard(
                           </div>
                           <div style="min-width:0;flex:1">
                             <strong>${esc(s.title)}</strong>
-                            <div class="muted-xs">${s.type === 'manga' ? 'Manga' : 'Light Novel'} • Tiến độ: ${pct}% • Đọc lần cuối: ${formatDate(s.lastReadAt)}</div>
+                            <div class="muted-xs">${s.type === 'manga' ? 'Manga' : 'Light Novel'} • Tiến độ: ${pct}% • Đọc lần cuối: ${formatDate(prog.lastReadAt)}</div>
                             <div class="progress-bar" style="max-width:260px;margin-top:6px"><div class="progress-fill" style="width:${pct}%"></div></div>
                           </div>
                         </div>

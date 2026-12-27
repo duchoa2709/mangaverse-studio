@@ -226,6 +226,29 @@ export function isStoryPublished(story) {
   return story?.published !== false;
 }
 
+// Per-user reading progress helpers (so new accounts start clean with 0% & empty reading history!)
+export function getProgressUserKey(user) {
+  return user?.id || 'guest';
+}
+
+export function getUserStoryProgress(story, user) {
+  const key = getProgressUserKey(user);
+  return story?.progressByUser?.[key] || null;
+}
+
+export function setUserStoryProgress(story, user, prog) {
+  const key = getProgressUserKey(user);
+  if (!story.progressByUser || typeof story.progressByUser !== 'object') {
+    story.progressByUser = {};
+  }
+  story.progressByUser[key] = {
+    ...(story.progressByUser[key] || {}),
+    ...prog,
+    lastReadAt: Date.now(),
+  };
+  return story.progressByUser[key];
+}
+
 export function isAdultTag(tag, settings) {
   const list = (settings?.adultTags || DEFAULT_ADULT_TAGS).map((t) => t.toLowerCase().trim());
   return list.includes(String(tag || '').toLowerCase().trim());

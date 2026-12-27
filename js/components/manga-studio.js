@@ -1,4 +1,14 @@
-import { uid, getStory, saveStory, getSettings, getCurrentUser, canEditAndTranslate, isStoryPublished } from '../db.js';
+import {
+  uid,
+  getStory,
+  saveStory,
+  getSettings,
+  getCurrentUser,
+  canEditAndTranslate,
+  isStoryPublished,
+  getUserStoryProgress,
+  setUserStoryProgress,
+} from '../db.js';
 import { MANGA_FONTS, DEFAULT_GENRE_TAGS } from '../fonts.js';
 import { renderMangaPageToCanvas, exportPageAsPng } from '../redraw.js';
 import { runMangaTranslationJob, showToast } from '../jobs.js';
@@ -40,14 +50,15 @@ export async function renderMangaStudio(container, storyId, { initialChapterInde
     ];
   }
 
+  const userProg = getUserStoryProgress(story, currentUser);
   const startChIdx =
     typeof initialChapterIndex === 'number'
       ? initialChapterIndex
-      : story.progress?.currentChapterIndex || 0;
+      : userProg?.currentChapterIndex || 0;
 
   const state = {
     chapterIndex: Math.min(Math.max(0, startChIdx), Math.max(0, story.chapters.length - 1)),
-    pageIndex: typeof initialChapterIndex === 'number' ? 0 : story.progress?.currentPageIndex || 0,
+    pageIndex: typeof initialChapterIndex === 'number' ? 0 : userProg?.currentPageIndex || 0,
     selectedBubbleId: null,
     inspectorTab: 'bubbles', // 'bubbles' | 'memory' | 'info'
     tool: 'select', // 'select' | 'add-bubble'
@@ -136,15 +147,15 @@ export async function renderMangaStudio(container, storyId, { initialChapterInde
   state.pageIndex = Math.min(state.pageIndex, Math.max(0, chapterPages().length - 1));
 
   async function persistReadingProgress() {
+    if (canEdit) return; // Don't pollute reading history when Admin/Editor is just editing in Studio
     const pages = chapterPages();
     const total = pages.length || 0;
     const percent = total > 0 ? Math.min(100, Math.round(((state.pageIndex + 1) / total) * 100)) : 0;
-    story.progress = {
+    setUserStoryProgress(story, currentUser, {
       currentChapterIndex: state.chapterIndex,
       currentPageIndex: state.pageIndex,
       percent,
-    };
-    story.lastReadAt = Date.now();
+    });
     await saveStory(story);
   }
 

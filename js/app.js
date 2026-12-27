@@ -164,12 +164,14 @@ async function renderLeftSidebar() {
   if (!appSidebar) return;
   const [user, settings] = await Promise.all([getCurrentUser(), getSettings()]);
   const isAdmin = Boolean(user && user.role === 'admin');
-  const inAdminSpace = isAdmin && (currentRoute.name === 'admin' || currentRoute.name === 'account');
+  const canEdit = canEditAndTranslate(user);
+  // Show docked left menu for ANY logged-in user when in their Dashboard (account or admin)
+  const inDashboardSpace = Boolean(user && (currentRoute.name === 'admin' || currentRoute.name === 'account'));
 
-  appBody?.classList.toggle('with-admin-sidebar', inAdminSpace);
-  appSidebar.classList.toggle('hidden', !inAdminSpace);
+  appBody?.classList.toggle('with-admin-sidebar', inDashboardSpace);
+  appSidebar.classList.toggle('hidden', !inDashboardSpace);
 
-  if (!inAdminSpace) {
+  if (!inDashboardSpace) {
     appSidebar.innerHTML = '';
     return;
   }
@@ -182,33 +184,13 @@ async function renderLeftSidebar() {
   const isKeyActive = (key) => {
     const r = currentRoute.name;
     const p = currentRoute.payload || {};
-    if (key === 'lib-all') return r === 'library' && (!p.typeFilter || p.typeFilter === 'all');
-    if (key === 'lib-manga') return r === 'library' && p.typeFilter === 'manga';
-    if (key === 'lib-novel') return r === 'library' && p.typeFilter === 'novel';
     if (key.startsWith('acc-')) return r === 'account' && (p.tab || 'profile') === key.slice(4);
     if (key.startsWith('adm-')) return r === 'admin' && (p.tab || 'branding') === key.slice(4);
     return false;
   };
 
   appSidebar.innerHTML = `
-    <div style="padding:2px 8px 8px;border-bottom:1px solid var(--border)">
-      <strong style="font-size:13px">🛡️ Menu Quản Trị</strong>
-    </div>
-
-    <!-- Parent 1: Khám phá & Đọc truyện -->
-    <div class="side-group ${collapsedGroups.has('read') ? 'collapsed' : ''}" data-sgroup="read">
-      <button type="button" class="side-parent-btn" data-toggle-sgroup="read">
-        <span>📚 Đọc truyện</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="side-children">
-        <button type="button" class="side-item ${isKeyActive('lib-all') ? 'active' : ''}" data-snav="lib-all"><span>🏠 Thư viện tổng hợp</span></button>
-        <button type="button" class="side-item ${isKeyActive('lib-manga') ? 'active' : ''}" data-snav="lib-manga"><span>📖 Manga / Truyện tranh</span></button>
-        <button type="button" class="side-item ${isKeyActive('lib-novel') ? 'active' : ''}" data-snav="lib-novel"><span>📜 Light Novel / Truyện chữ</span></button>
-      </div>
-    </div>
-
-    <!-- Parent 2: Tài khoản cá nhân -->
+    <!-- Parent 1: Tài khoản cá nhân (Mọi tài khoản đã đăng nhập) -->
     <div class="side-group ${collapsedGroups.has('account') ? 'collapsed' : ''}" data-sgroup="account">
       <button type="button" class="side-parent-btn" data-toggle-sgroup="account">
         <span>👤 Tài khoản cá nhân</span>
@@ -221,33 +203,61 @@ async function renderLeftSidebar() {
           <span>🔔 Thông báo & Bình luận</span>
           ${unreadNotis > 0 ? `<span class="side-badge">${unreadNotis}</span>` : ''}
         </button>
-        <button type="button" class="side-item ${isKeyActive('acc-editor') ? 'active' : ''}" data-snav="acc-editor"><span>✏️ Bảng Biên Tập</span></button>
+        ${
+          canEdit
+            ? `<button type="button" class="side-item ${isKeyActive('acc-editor') ? 'active' : ''}" data-snav="acc-editor"><span>✏️ Bảng Biên Tập</span></button>`
+            : ''
+        }
       </div>
     </div>
 
-    <!-- Parent 3: Quản trị hệ thống -->
-    <div class="side-group ${collapsedGroups.has('admin') ? 'collapsed' : ''}" data-sgroup="admin">
-      <button type="button" class="side-parent-btn" data-toggle-sgroup="admin">
-        <span>🛡️ Quản trị hệ thống</span>
-        <span class="chev">▾</span>
-      </button>
-      <div class="side-children">
-        <div class="side-sublabel">Nội dung & Xuất bản</div>
-        <button type="button" class="side-item indent-2" data-snav="act-new-manga"><span>➕ Thêm Manga mới</span></button>
-        <button type="button" class="side-item indent-2" data-snav="act-new-novel"><span>➕ Thêm Light Novel mới</span></button>
-        <button type="button" class="side-item indent-2 ${isKeyActive('adm-content') ? 'active' : ''}" data-snav="adm-content">
-          <span>📚 Truyện, 18+ & Báo lỗi</span>
-          ${reportsCount > 0 ? `<span class="side-badge">${reportsCount}</span>` : ''}
+    ${
+      canEdit && !isAdmin
+        ? `
+      <!-- Parent 2 (Biên tập viên được cấp quyền): Tạo truyện mới -->
+      <div class="side-group ${collapsedGroups.has('editor') ? 'collapsed' : ''}" data-sgroup="editor">
+        <button type="button" class="side-parent-btn" data-toggle-sgroup="editor">
+          <span>✏️ Biên tập & Thêm truyện</span>
+          <span class="chev">▾</span>
         </button>
-        <button type="button" class="side-item indent-2 ${isKeyActive('adm-genres') ? 'active' : ''}" data-snav="adm-genres"><span>🏷️ Quản lý Thể loại</span></button>
-
-        <div class="side-sublabel">Hệ thống & Kết nối</div>
-        <button type="button" class="side-item indent-2 ${isKeyActive('adm-branding') ? 'active' : ''}" data-snav="adm-branding"><span>🎨 Thương hiệu & Logo</span></button>
-        <button type="button" class="side-item indent-2 ${isKeyActive('adm-users') ? 'active' : ''}" data-snav="adm-users"><span>👥 Tài khoản & Phân quyền</span></button>
-        <button type="button" class="side-item indent-2 ${isKeyActive('adm-ai') ? 'active' : ''}" data-snav="adm-ai"><span>🤖 Cài đặt AI, Drive & DB</span></button>
-        <button type="button" class="side-item indent-2 ${isKeyActive('adm-gmail') ? 'active' : ''}" data-snav="adm-gmail"><span>✉️ Cấu hình Gmail (OTP)</span></button>
+        <div class="side-children">
+          <button type="button" class="side-item" data-snav="act-new-manga"><span>➕ Thêm Manga mới</span></button>
+          <button type="button" class="side-item" data-snav="act-new-novel"><span>➕ Thêm Light Novel mới</span></button>
+        </div>
       </div>
-    </div>
+    `
+        : ''
+    }
+
+    ${
+      isAdmin
+        ? `
+      <!-- Parent 2 (Chỉ Admin duy nhất): Quản trị hệ thống -->
+      <div class="side-group ${collapsedGroups.has('admin') ? 'collapsed' : ''}" data-sgroup="admin">
+        <button type="button" class="side-parent-btn" data-toggle-sgroup="admin">
+          <span>🛡️ Quản trị hệ thống</span>
+          <span class="chev">▾</span>
+        </button>
+        <div class="side-children">
+          <div class="side-sublabel">Nội dung & Xuất bản</div>
+          <button type="button" class="side-item indent-2" data-snav="act-new-manga"><span>➕ Thêm Manga mới</span></button>
+          <button type="button" class="side-item indent-2" data-snav="act-new-novel"><span>➕ Thêm Light Novel mới</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-content') ? 'active' : ''}" data-snav="adm-content">
+            <span>📚 Truyện, 18+ & Báo lỗi</span>
+            ${reportsCount > 0 ? `<span class="side-badge">${reportsCount}</span>` : ''}
+          </button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-genres') ? 'active' : ''}" data-snav="adm-genres"><span>🏷️ Quản lý Thể loại</span></button>
+
+          <div class="side-sublabel">Hệ thống & Kết nối</div>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-branding') ? 'active' : ''}" data-snav="adm-branding"><span>🎨 Thương hiệu & Logo</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-users') ? 'active' : ''}" data-snav="adm-users"><span>👥 Tài khoản & Phân quyền</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-ai') ? 'active' : ''}" data-snav="adm-ai"><span>🤖 Cài đặt AI, Drive & DB</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-gmail') ? 'active' : ''}" data-snav="adm-gmail"><span>✉️ Cấu hình Gmail (OTP)</span></button>
+        </div>
+      </div>
+    `
+        : ''
+    }
   `;
 
   appSidebar.querySelectorAll('[data-toggle-sgroup]').forEach((btn) => {
@@ -262,14 +272,12 @@ async function renderLeftSidebar() {
   appSidebar.querySelectorAll('[data-snav]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const key = btn.getAttribute('data-snav');
-      if (key === 'lib-all') return navigateTo('library', { typeFilter: 'all' });
-      if (key === 'lib-manga') return navigateTo('library', { typeFilter: 'manga' });
-      if (key === 'lib-novel') return navigateTo('library', { typeFilter: 'novel' });
       if (key.startsWith('acc-')) return navigateTo('account', { tab: key.slice(4) });
       if (key.startsWith('adm-')) return navigateTo('admin', { tab: key.slice(4) });
       if (key === 'act-new-manga' || key === 'act-new-novel') {
         const s = await getSettings();
-        const allTags = Array.from(new Set([...(s.genreTags || []), ...(s.adultTags || [])]));
+        const allow18 = canView18Plus(user);
+        const allTags = Array.from(new Set([...(s.genreTags || []), ...(allow18 ? s.adultTags || [] : [])]));
         openCreateStoryModal(key === 'act-new-manga' ? 'manga' : 'novel', {
           allTags,
           onCreated: (story) => openStoryDetailById(story.id),

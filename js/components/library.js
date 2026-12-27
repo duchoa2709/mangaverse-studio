@@ -11,6 +11,7 @@ import {
   isStoryPublished,
   isAdultTag,
   isAdultStory,
+  getUserStoryProgress,
 } from '../db.js';
 import { DEFAULT_GENRE_TAGS, TRANSLATION_TONES } from '../fonts.js';
 import { showToast } from '../jobs.js';
@@ -133,26 +134,41 @@ function openChapterPickerModal(story, { onSelectChapter }) {
   });
 }
 
-function getStoryProgressInfo(story) {
+function getStoryProgressInfo(story, currentUser) {
+  const prog = getUserStoryProgress(story, currentUser);
   if (story.type === 'manga') {
+    const chList = getStoryChapterList(story);
     const total = story.pages?.length || 0;
     const translatedCount = (story.pages || []).filter((p) => p.status === 'done').length;
-    const currentIdx = story.progress?.currentPageIndex || 0;
-    const percent = total > 0 ? Math.min(100, Math.round(((currentIdx + 1) / total) * 100)) : 0;
+    if (!prog) {
+      return {
+        label: chList.length > 1 ? `${chList.length} chương • Chưa đọc` : 'Chưa đọc',
+        sub: `Đã dịch ${translatedCount}/${total} trang`,
+        percent: 0,
+      };
+    }
+    const currentIdx = prog.currentPageIndex || 0;
+    const percent = prog.percent ?? (total > 0 ? Math.min(100, Math.round(((currentIdx + 1) / total) * 100)) : 0);
     return {
       label: total ? `Trang ${Math.min(currentIdx + 1, total)}/${total}` : 'Chưa có trang',
       sub: `Đã dịch ${translatedCount}/${total} trang`,
-      percent: story.progress?.percent ?? (total > 0 && currentIdx > 0 ? percent : 0),
+      percent,
     };
   } else {
     const total = story.chapters?.length || 0;
     const translatedCount = (story.chapters || []).filter((c) => c.status === 'done').length;
-    const currentIdx = story.progress?.currentChapterIndex || 0;
-    const percent = story.progress?.percent || 0;
+    if (!prog) {
+      return {
+        label: total ? `${total} chương • Chưa đọc` : 'Chưa có chương',
+        sub: `Đã dịch ${translatedCount}/${total} chương`,
+        percent: 0,
+      };
+    }
+    const currentIdx = prog.currentChapterIndex || 0;
     return {
       label: total ? `Chương ${Math.min(currentIdx + 1, total)}/${total}` : 'Chưa có chương',
       sub: `Đã dịch ${translatedCount}/${total} chương`,
-      percent,
+      percent: prog.percent || 0,
     };
   }
 }
@@ -218,7 +234,13 @@ export async function renderLibraryView(container, { onOpenStory, onOpenDetail, 
     return true;
   });
 
-  const recentRead = stories.filter((s) => s.lastReadAt).slice(0, 3);
+  // Only show stories THIS specific user has actually opened & read!
+  const recentRead = stories
+    .map((s) => ({ story: s, prog: getUserStoryProgress(s, currentUser) }))
+    .filter((item) => Boolean(item.prog && item.prog.lastReadAt))
+    .sort((a, b) => (b.prog.lastReadAt || 0) - (a.prog.lastReadAt || 0))
+    .slice(0, 3)
+    .map((item) => item.story);
 
   container.innerHTML = `
     <div class="hero-banner">
@@ -236,7 +258,7 @@ export async function renderLibraryView(container, { onOpenStory, onOpenDetail, 
         <div class="continue-grid">
           ${recentRead
             .map((s) => {
-              const prog = getStoryProgressInfo(s);
+              const prog = getStoryProgressInfo(s, currentUser);
               return `
               <div class="continue-card" data-open-id="${s.id}">
                 <div class="continue-thumb" style="${!s.coverUrl ? `background:${s.coverGradient || COVER_GRADIENTS[0]}` : ''}">
@@ -305,7 +327,7 @@ export async function renderLibraryView(container, { onOpenStory, onOpenDetail, 
           : `<div class="library-grid">
               ${filtered
                 .map((s) => {
-                  const prog = getStoryProgressInfo(s);
+                  const prog = getStoryProgressInfo(s, currentUser);
                   const isPub = isStoryPublished(s);
                   return `
                   <article class="story-card" data-open-id="${s.id}">

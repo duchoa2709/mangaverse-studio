@@ -9,6 +9,7 @@ import {
   canView18Plus,
   isStoryPublished,
   isAdultStory,
+  getUserStoryProgress,
 } from '../db.js';
 import { TRANSLATION_TONES } from '../fonts.js';
 import { showToast } from '../jobs.js';
@@ -272,7 +273,9 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
   const allow18 = canView18Plus(currentUser);
   const isPub = isStoryPublished(story);
   const totalChapters = story.chapters.length;
-  const currentChIdx = Math.min(story.progress?.currentChapterIndex || 0, Math.max(0, totalChapters - 1));
+  const userProg = getUserStoryProgress(story, currentUser);
+  const currentChIdx = Math.min(userProg?.currentChapterIndex || 0, Math.max(0, totalChapters - 1));
+  const hasReadBefore = Boolean(userProg && userProg.lastReadAt);
 
   container.innerHTML = `
     <div class="detail-shell col-gap">
@@ -409,7 +412,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
                       : `<ul class="volume-chapter-list">
                           ${volChapters
                             .map(({ ch, globalIdx }) => {
-                              const isCurrent = globalIdx === currentChIdx;
+                              const isCurrent = hasReadBefore && globalIdx === currentChIdx;
                               const metaText =
                                 story.type === 'manga'
                                   ? `${(ch.pages || []).length} trang`

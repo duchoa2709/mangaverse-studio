@@ -1,4 +1,15 @@
-import { uid, getStory, saveStory, getSettings, saveSettings, getCurrentUser, canEditAndTranslate, isStoryPublished } from '../db.js';
+import {
+  uid,
+  getStory,
+  saveStory,
+  getSettings,
+  saveSettings,
+  getCurrentUser,
+  canEditAndTranslate,
+  isStoryPublished,
+  getUserStoryProgress,
+  setUserStoryProgress,
+} from '../db.js';
 import { NOVEL_FONTS } from '../fonts.js';
 import { runNovelTranslationJob, showToast } from '../jobs.js';
 import { renderStoryMemoryPanel } from './story-memory.js';
@@ -38,10 +49,11 @@ export async function renderNovelReader(container, storyId, { initialChapterInde
   }
   const canEdit = Boolean(editMode && canEditAndTranslate(currentUser));
 
+  const userProg = getUserStoryProgress(story, currentUser);
   const startChIdx =
     typeof initialChapterIndex === 'number'
       ? initialChapterIndex
-      : story.progress?.currentChapterIndex || 0;
+      : userProg?.currentChapterIndex || 0;
 
   const state = {
     chapterIndex: Math.min(Math.max(0, startChIdx), Math.max(0, (story.chapters?.length || 1) - 1)),
@@ -100,14 +112,14 @@ export async function renderNovelReader(container, storyId, { initialChapterInde
   }
 
   async function persistProgress(scrollPercent = 0) {
+    if (canEdit) return; // Don't pollute reading history when editing in Studio
     const total = story.chapters?.length || 1;
     const chProgress = (state.chapterIndex + Math.max(0.1, scrollPercent / 100)) / total;
-    story.progress = {
+    setUserStoryProgress(story, currentUser, {
       currentChapterIndex: state.chapterIndex,
       scrollPercent,
       percent: Math.min(100, Math.round(chProgress * 100)),
-    };
-    story.lastReadAt = Date.now();
+    });
     await saveStory(story);
   }
 
@@ -641,5 +653,5 @@ export async function renderNovelReader(container, storyId, { initialChapterInde
       onStoryUpdated: (s) => (story = s),
     });
   }
-  await persistProgress(story.progress?.scrollPercent || 0);
+  await persistProgress(userProg?.scrollPercent || 0);
 }
