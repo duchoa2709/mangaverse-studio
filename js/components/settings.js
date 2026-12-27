@@ -1,3 +1,8 @@
+import {
+  fetchAvailableGeminiModels,
+  testGeminiConnection,
+  DEFAULT_GEMINI_MODEL,
+} from '../ai.js';
 import { getSettings, saveSettings, exportAllData, importAllData } from '../db.js';
 import { showToast } from '../jobs.js';
 import {
@@ -24,6 +29,15 @@ import {
 export async function renderSettingsView(container, { onSettingsChanged }) {
   const [settings, sbConfig] = await Promise.all([getSettings(), getActiveSupabaseConfig()]);
   const driveStatus = getDriveSessionStatus();
+  const effectiveGeminiModel =
+    settings.geminiModel && settings.geminiModel !== 'gemini-2.5-flash'
+      ? settings.geminiModel
+      : DEFAULT_GEMINI_MODEL;
+  const builtinGeminiOptions = [
+    { id: 'gemini-flash-latest', label: 'gemini-flash-latest (Tự động chọn Flash mới nhất — khuyên dùng)' },
+    { id: 'gemini-pro-latest', label: 'gemini-pro-latest (Tự động chọn Pro mới nhất — dịch sâu)' },
+  ];
+  const hasCustomGeminiModel = !builtinGeminiOptions.some((o) => o.id === effectiveGeminiModel);
 
   container.innerHTML = `
     <div style="max-width:760px;margin:0 auto" class="col-gap">
@@ -55,16 +69,28 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
             <label>Gemini API Key (Lưu cục bộ trên trình duyệt — lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--secondary)">Google AI Studio</a>)</label>
             <input id="geminiKeyInput" type="password" class="input" value="${settings.geminiApiKey || ''}" placeholder="AIzaSy..." />
           </div>
+          <div class="muted-xs" style="padding:8px 10px;border-radius:8px;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.25)">
+            ℹ️ <strong>Lưu ý về gói Gemini Pro:</strong> Gói thuê bao <strong>Google AI Pro</strong> trên web <em>gemini.google.com</em> tách biệt với <strong>Gemini API Key</strong>. Bạn vẫn có thể tạo API Key miễn phí (hoặc bật thanh toán Pay-as-you-go để có hạn mức cao hơn) tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--secondary)">aistudio.google.com/apikey</a> rồi dán vào ô trên.
+          </div>
           <div class="field">
             <label>Model Gemini</label>
             <select id="geminiModelSelect" class="select">
-              <option value="gemini-2.5-flash" ${settings.geminiModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Nhanh, chính xác, khuyên dùng)</option>
-              <option value="gemini-2.5-pro" ${settings.geminiModel === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro (Dịch văn học & ngữ cảnh sâu nhất)</option>
-              <option value="gemini-2.0-flash" ${settings.geminiModel === 'gemini-2.0-flash' ? 'selected' : ''}>gemini-2.0-flash</option>
+              ${builtinGeminiOptions
+                .map(
+                  (o) =>
+                    `<option value="${o.id}" ${effectiveGeminiModel === o.id ? 'selected' : ''}>${o.label}</option>`
+                )
+                .join('')}
+              ${
+                hasCustomGeminiModel
+                  ? `<option value="${effectiveGeminiModel}" selected>${effectiveGeminiModel}</option>`
+                  : ''
+              }
             </select>
           </div>
-          <div>
+          <div class="row-gap-sm" style="flex-wrap:wrap">
             <button type="button" id="testGeminiBtn" class="btn btn-secondary btn-sm">Kiểm tra kết nối Gemini</button>
+            <button type="button" id="loadGeminiModelsBtn" class="btn btn-sm">🔄 Tải danh sách model từ Key</button>
           </div>
         </div>
 
@@ -273,32 +299,95 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
     });
   });
 
+  const populateGeminiModelSelect = (models, preferredId) => {
+    const sel = container.querySelector('#geminiModelSelect');
+    if (!sel) return;
+    const seen = new Set();
+    const opts = [];
+    const addOpt = (id, label) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      opts.push({ id, label });
+    };
+    addOpt('gemini-flash-latest', 'gemini-flash-latest (Tự động chọn Flash mới nhất — khuyên dùng)');
+    addOpt('gemini-pro-latest', 'gemini-pro-latest (Tự động chọn Pro mới nhất — dịch sâu)');
+    for (const m of models || []) {
+      addOpt(m.id, m.displayName && m.displayName !== m.id ? `${m.id} — ${m.displayName}` : m.id);
+    }
+    const targetVal = seen.has(preferredId) ? preferredId : DEFAULT_GEMINI_MODEL;
+    sel.innerHTML = opts
+      .map(
+        (o) =>
+          `<option value="${o.id.replace(/"/g, '&quot;')}" ${o.id === targetVal ? 'selected' : ''}>${o.label
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')}</option>`
+      )
+      .join('');
+  };
+
+  if (settings.geminiApiKey) {
+    fetchAvailableGeminiModels(settings.geminiApiKey)
+      .then((models) => {
+        if (models.length) {
+          const sel = container.querySelector('#geminiModelSelect');
+          populateGeminiModelSelect(models, sel?.value || effectiveGeminiModel);
+        }
+      })
+      .catch(() => {});
+  }
+
+  container.querySelector('#loadGeminiModelsBtn')?.addEventListener('click', async (e) => {
+    const key = container.querySelector('#geminiKeyInput').value.trim();
+    if (!key) {
+      showToast('Hãy nhập Gemini API Key trước khi tải danh sách model.', 'warning');
+      return;
+    }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Đang tải model...';
+    try {
+      const models = await fetchAvailableGeminiModels(key);
+      const currentVal = container.querySelector('#geminiModelSelect')?.value || DEFAULT_GEMINI_MODEL;
+      populateGeminiModelSelect(models, currentVal);
+      showToast(`Đã tải ${models.length} model Gemini khả dụng cho API Key của bạn!`, 'success', 4000);
+    } catch (err) {
+      showToast(`Không tải được danh sách model: ${err.message}`, 'error', 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔄 Tải danh sách model từ Key';
+    }
+  });
+
   container.querySelector('#testGeminiBtn')?.addEventListener('click', async (e) => {
     const key = container.querySelector('#geminiKeyInput').value.trim();
-    const model = container.querySelector('#geminiModelSelect').value;
+    const model = container.querySelector('#geminiModelSelect').value || DEFAULT_GEMINI_MODEL;
     if (!key) {
       showToast('Hãy nhập Gemini API Key trước khi kiểm tra.', 'warning');
       return;
     }
-    const btn = e.target;
+    const btn = e.currentTarget;
     btn.disabled = true;
     btn.textContent = 'Đang kiểm tra...';
     try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: 'Trả lời ngắn gọn: OK' }] }] }),
-        }
+      const res = await testGeminiConnection(key, model);
+      populateGeminiModelSelect(res.models, res.model);
+      selectedProvider = 'gemini';
+      const next = await saveSettings({
+        provider: 'gemini',
+        geminiApiKey: key,
+        geminiModel: res.model,
+      });
+      if (onSettingsChanged) onSettingsChanged(next);
+      showToast(
+        res.autoSwitched
+          ? `Model cũ (${model}) không khả dụng cho key này — đã tự chuyển sang ${res.model} và lưu thành công!`
+          : `Kết nối Gemini (${res.model}) thành công và đã tự động lưu cấu hình!`,
+        'success',
+        5000
       );
-      if (!res.ok) {
-        const err = await res.text();
-        throw new Error(`HTTP ${res.status}: ${err.slice(0, 140)}`);
-      }
-      showToast(`Kết nối Gemini (${model}) thành công! Hãy bấm "Lưu cấu hình AI".`, 'success');
     } catch (err) {
-      showToast(`Kết nối thất bại: ${err.message}`, 'error', 5000);
+      showToast(`Kết nối thất bại: ${err.message}`, 'error', 6500);
     } finally {
       btn.disabled = false;
       btn.textContent = 'Kiểm tra kết nối Gemini';

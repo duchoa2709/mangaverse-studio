@@ -117,7 +117,7 @@ export async function hashPassword(password = '') {
 export const DEFAULT_SETTINGS = {
   provider: 'demo', // 'demo' | 'gemini' | 'openai'
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-flash-latest',
   openaiApiKey: '',
   openaiModel: 'gpt-4o-mini',
   defaultTone: 'natural',

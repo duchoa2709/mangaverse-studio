@@ -1,5 +1,152 @@
 import { matchFontForStyle, TRANSLATION_TONES } from './fonts.js';
-import { uid } from './db.js';
+import { uid, saveSettings } from './db.js';
+import {
+  extractDriveFileId,
+  downloadDriveFileAsDataUrl,
+  getDriveSessionStatus,
+  blobToDataUrl,
+} from './storage-sync.js';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+const DEPRECATED_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-pro']);
+const EXCLUDED_MODEL_RE = /(embedding|aqa|imagen|veo|tts|audio|robotics|computer-use|live|native-audio|bisociative)/i;
+
+function geminiModelRank(id = '') {
+  const s = String(id).toLowerCase();
+  if (s === 'gemini-flash-latest') return 0;
+  if (/^gemini-3(\.\d+)?-flash/.test(s)) return 1;
+  if (/flash/.test(s) && !DEPRECATED_MODELS.has(s)) return 2;
+  if (s === 'gemini-pro-latest') return 3;
+  if (/^gemini-3(\.\d+)?-pro/.test(s)) return 4;
+  if (/pro/.test(s) && !DEPRECATED_MODELS.has(s)) return 5;
+  if (DEPRECATED_MODELS.has(s)) return 9;
+  return 6;
+}
+
+export async function fetchAvailableGeminiModels(apiKey) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('Chưa nhập Gemini API Key.');
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}&pageSize=100`
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      throw new Error(`API Key không hợp lệ hoặc bị chặn (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+    }
+    throw new Error(`Không tải được danh sách model (HTTP ${res.status}): ${errText.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data?.models) ? data.models : [];
+  return list
+    .filter((m) => {
+      const methods = m.supportedGenerationMethods || [];
+      if (!methods.includes('generateContent')) return false;
+      const id = String(m.name || '').replace(/^models\//, '');
+      if (!id.startsWith('gemini-')) return false;
+      if (EXCLUDED_MODEL_RE.test(id)) return false;
+      return true;
+    })
+    .map((m) => ({
+      id: String(m.name || '').replace(/^models\//, ''),
+      displayName: m.displayName || String(m.name || '').replace(/^models\//, ''),
+      description: m.description || '',
+    }))
+    .sort((a, b) => {
+      const ra = geminiModelRank(a.id);
+      const rb = geminiModelRank(b.id);
+      if (ra !== rb) return ra - rb;
+      return a.id.localeCompare(b.id);
+    });
+}
+
+async function pingGeminiModel(apiKey, modelId) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    modelId
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text: 'Trả lời ngắn gọn: OK' }] }] }),
+  });
+}
+
+export async function testGeminiConnection(apiKey, preferredModel = DEFAULT_GEMINI_MODEL) {
+  const key = String(apiKey || '').trim();
+  if (!key) throw new Error('Chưa nhập Gemini API Key.');
+  const models = await fetchAvailableGeminiModels(key);
+  const availableIds = new Set(models.map((m) => m.id));
+
+  const candidates = [];
+  const addCandidate = (id) => {
+    if (!id || candidates.includes(id)) return;
+    candidates.push(id);
+  };
+
+  if (preferredModel && (availableIds.has(preferredModel) || /-latest$/i.test(preferredModel))) {
+    addCandidate(preferredModel);
+  }
+  addCandidate(DEFAULT_GEMINI_MODEL);
+  for (const m of models) {
+    if (candidates.length >= 5) break;
+    if (!DEPRECATED_MODELS.has(m.id)) addCandidate(m.id);
+  }
+  if (!candidates.length) {
+    for (const m of models.slice(0, 5)) addCandidate(m.id);
+  }
+  if (!candidates.length) {
+    throw new Error('Không tìm thấy model Gemini hỗ trợ generateContent cho API Key này.');
+  }
+
+  let lastError = '';
+  for (const modelId of candidates) {
+    const res = await pingGeminiModel(key, modelId);
+    if (res.ok) {
+      return {
+        ok: true,
+        model: modelId,
+        models,
+        autoSwitched: Boolean(preferredModel && modelId !== preferredModel),
+      };
+    }
+    const errText = await res.text();
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`API Key không có quyền truy cập (HTTP ${res.status}): ${errText.slice(0, 200)}`);
+    }
+    lastError = `HTTP ${res.status} (${modelId}): ${errText.slice(0, 200)}`;
+    if (res.status === 404) {
+      // Model deprecated / unavailable for new keys -> try next candidate
+      continue;
+    }
+  }
+  throw new Error(lastError || 'Không thể kết nối với bất kỳ model Gemini nào.');
+}
+
+async function resolveImageForGemini(imageSrc) {
+  if (!imageSrc) return null;
+  const s = String(imageSrc);
+  if (s.startsWith('data:')) {
+    return parseDataUrl(s);
+  }
+  const driveId = extractDriveFileId(s);
+  if (driveId && getDriveSessionStatus().connected) {
+    try {
+      const dataUrl = await downloadDriveFileAsDataUrl(driveId);
+      return parseDataUrl(dataUrl);
+    } catch {}
+  }
+  try {
+    const res = await fetch(s, { referrerPolicy: 'no-referrer' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const dataUrl = await blobToDataUrl(blob);
+    return parseDataUrl(dataUrl);
+  } catch (err) {
+    throw new Error(
+      `Không đọc được ảnh từ liên kết ngoài để gửi cho Gemini OCR (${err.message}). Hãy kết nối Google Drive trong Cài đặt để đọc ảnh trực tiếp từ Drive.`
+    );
+  }
+}
 
 function getToneDescription(toneId) {
   const found = TRANSLATION_TONES.find((t) => t.id === toneId);
@@ -58,25 +205,53 @@ async function callGemini({ apiKey, model, prompt, imageDataUrl }) {
   if (!apiKey) throw new Error('Chưa nhập Gemini API Key trong phần Cài đặt AI.');
   const parts = [{ text: prompt }];
   if (imageDataUrl) {
-    const { mimeType, base64 } = parseDataUrl(imageDataUrl);
+    const { mimeType, base64 } = await resolveImageForGemini(imageDataUrl);
     parts.push({ inline_data: { mime_type: mimeType, data: base64 } });
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model || 'gemini-2.5-flash'
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const sendRequest = async (modelId) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      modelId
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: {
+          temperature: 0.25,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+  };
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: {
-        temperature: 0.25,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+  let activeModel = model || DEFAULT_GEMINI_MODEL;
+  let res = await sendRequest(activeModel);
+
+  if (res.status === 404) {
+    const errText = await res.text();
+    let recovered = false;
+    try {
+      const models = await fetchAvailableGeminiModels(apiKey);
+      const fallbackCandidates = [DEFAULT_GEMINI_MODEL, ...models.map((m) => m.id)].filter(
+        (id, idx, arr) => id && id !== activeModel && arr.indexOf(id) === idx
+      );
+      for (const fbModel of fallbackCandidates.slice(0, 4)) {
+        const fbRes = await sendRequest(fbModel);
+        if (fbRes.ok) {
+          res = fbRes;
+          activeModel = fbModel;
+          recovered = true;
+          await saveSettings({ geminiModel: fbModel }, { silent: true });
+          break;
+        }
+      }
+    } catch {}
+    if (!recovered) {
+      throw new Error(`Lỗi Gemini API (404): ${errText.slice(0, 220)}`);
+    }
+  }
 
   if (!res.ok) {
     const errText = await res.text();
