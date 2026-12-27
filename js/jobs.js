@@ -58,36 +58,67 @@ export function getJobs() {
   return [...jobs];
 }
 
+// Helper: locate all pages of a specific chapter (or search across all chapters + legacy story.pages)
+function findMangaPageLocation(story, pageId, preferredChapterIndex = null) {
+  if (Array.isArray(story.chapters) && story.chapters.length > 0) {
+    if (typeof preferredChapterIndex === 'number' && story.chapters[preferredChapterIndex]) {
+      const idx = (story.chapters[preferredChapterIndex].pages || []).findIndex((p) => p.id === pageId);
+      if (idx !== -1) {
+        return { pagesArr: story.chapters[preferredChapterIndex].pages, pageIdx: idx, chapterIndex: preferredChapterIndex };
+      }
+    }
+    for (let c = 0; c < story.chapters.length; c++) {
+      const idx = (story.chapters[c].pages || []).findIndex((p) => p.id === pageId);
+      if (idx !== -1) {
+        return { pagesArr: story.chapters[c].pages, pageIdx: idx, chapterIndex: c };
+      }
+    }
+  }
+  const legacyIdx = (story.pages || []).findIndex((p) => p.id === pageId);
+  if (legacyIdx !== -1) {
+    return { pagesArr: story.pages, pageIdx: legacyIdx, chapterIndex: null };
+  }
+  return null;
+}
+
 // Queue: Translate one or multiple Manga pages sequentially (preserving story plot memory!)
-export async function runMangaTranslationJob({ storyId, pageIds, onPageUpdated }) {
+export async function runMangaTranslationJob({ storyId, chapterIndex = null, pageIds, onPageUpdated }) {
   const story = await getStory(storyId);
   if (!story) return;
 
-  const targetPages = (story.pages || []).filter((p) => pageIds.includes(p.id));
-  if (!targetPages.length) return;
+  const targetPageIds = (pageIds || []).filter((pid) => Boolean(findMangaPageLocation(story, pid, chapterIndex)));
+  if (!targetPageIds.length) {
+    showToast('Không tìm thấy trang ảnh nào trong chương này để dịch.', 'warning');
+    return;
+  }
+
+  const chapterLabel =
+    typeof chapterIndex === 'number' && story.chapters?.[chapterIndex]?.title
+      ? ` (${story.chapters[chapterIndex].title})`
+      : '';
 
   const job = {
     id: uid('job'),
     storyId,
-    storyTitle: story.title,
+    storyTitle: `${story.title}${chapterLabel}`,
     type: 'manga',
     status: 'running',
     cancelled: false,
-    total: targetPages.length,
+    total: targetPageIds.length,
     completed: 0,
     percent: 0,
-    stage: `Chuẩn bị dịch ${targetPages.length} trang...`,
+    stage: `Chuẩn bị dịch ${targetPageIds.length} trang...`,
     startedAt: Date.now(),
     error: null,
   };
   jobs.unshift(job);
   notify();
-  showToast(`Bắt đầu dịch <strong>${story.title}</strong> (${targetPages.length} trang)...`, 'info');
+  showToast(`Bắt đầu dịch <strong>${story.title}${chapterLabel}</strong> (${targetPageIds.length} trang)...`, 'info');
 
   try {
     const settings = await getSettings();
 
-    for (let i = 0; i < targetPages.length; i++) {
+    for (let i = 0; i < targetPageIds.length; i++) {
       if (job.cancelled) {
         job.status = 'cancelled';
         job.stage = 'Đã hủy bởi người dùng';
@@ -97,22 +128,23 @@ export async function runMangaTranslationJob({ storyId, pageIds, onPageUpdated }
       }
 
       const freshStory = await getStory(storyId);
-      const pageIdx = freshStory.pages.findIndex((p) => p.id === targetPages[i].id);
-      if (pageIdx === -1) continue;
+      const loc = findMangaPageLocation(freshStory, targetPageIds[i], chapterIndex);
+      if (!loc) continue;
 
-      const page = freshStory.pages[pageIdx];
+      const { pagesArr, pageIdx } = loc;
+      const page = pagesArr[pageIdx];
       page.status = 'translating';
       await saveStory(freshStory);
       if (onPageUpdated) onPageUpdated(freshStory, page.id);
 
-      job.stage = `Trang ${pageIdx + 1}/${freshStory.pages.length}: Đang OCR, dịch theo mạch truyện & chọn font...`;
-      job.percent = Math.round(((i + 0.25) / targetPages.length) * 100);
+      job.stage = `Trang ${pageIdx + 1}/${pagesArr.length}: Đang OCR, dịch theo mạch truyện & chọn font...`;
+      job.percent = Math.round(((i + 0.25) / targetPageIds.length) * 100);
       notify();
 
       // Gather previous page dialogue as immediate narrative bridge
       let recentContext = '';
       if (pageIdx > 0) {
-        const prev = freshStory.pages[pageIdx - 1];
+        const prev = pagesArr[pageIdx - 1];
         if (prev?.bubbles?.length) {
           recentContext = prev.bubbles
             .map((b) => `${b.speaker ? b.speaker + ': ' : ''}${b.translated}`)
@@ -127,28 +159,27 @@ export async function runMangaTranslationJob({ storyId, pageIds, onPageUpdated }
         recentContext,
       });
 
-      job.stage = `Trang ${pageIdx + 1}/${freshStory.pages.length}: Đang Redraw & lưu kết quả...`;
-      job.percent = Math.round(((i + 0.85) / targetPages.length) * 100);
+      job.stage = `Trang ${pageIdx + 1}/${pagesArr.length}: Đang xóa chữ gốc & chèn lời dịch...`;
+      job.percent = Math.round(((i + 0.85) / targetPageIds.length) * 100);
       notify();
 
       // Re-fetch in case user edited something while waiting
       const latestStory = await getStory(storyId);
-      const latestIdx = latestStory.pages.findIndex((p) => p.id === page.id);
-      if (latestIdx !== -1) {
-        latestStory.pages[latestIdx] = {
-          ...latestStory.pages[latestIdx],
+      const latestLoc = findMangaPageLocation(latestStory, page.id, chapterIndex);
+      if (latestLoc) {
+        const updatedPage = {
+          ...latestLoc.pagesArr[latestLoc.pageIdx],
           bubbles: result.bubbles,
           status: 'done',
           detectedLanguage: result.detectedLanguage,
           translatedAt: Date.now(),
         };
+        latestLoc.pagesArr[latestLoc.pageIdx] = updatedPage;
 
-        // Sync updated page back to manga chapters array if present
-        if (Array.isArray(latestStory.chapters)) {
-          for (const ch of latestStory.chapters) {
-            const ci = (ch.pages || []).findIndex((p) => p.id === page.id);
-            if (ci !== -1) ch.pages[ci] = latestStory.pages[latestIdx];
-          }
+        // Keep legacy top-level story.pages synced if this is chapter 0
+        if (latestLoc.chapterIndex === 0 && Array.isArray(latestStory.pages)) {
+          const legIdx = latestStory.pages.findIndex((p) => p.id === page.id);
+          if (legIdx !== -1) latestStory.pages[legIdx] = updatedPage;
         }
 
         // Auto-sync strictly according to the selected exclusive storageMode ('local' OR 'drive')
@@ -157,14 +188,14 @@ export async function runMangaTranslationJob({ storyId, pageIds, onPageUpdated }
           try {
             const hasDir = await getLocalFolderHandle(false);
             if (hasDir) {
-              await savePageToLocalFolder(latestStory, latestStory.pages[latestIdx], latestIdx);
+              await savePageToLocalFolder(latestStory, updatedPage, latestLoc.pageIdx);
             }
           } catch (syncErr) {
             console.warn('Auto-save local skipped:', syncErr);
           }
         } else if (storageMode === 'drive' && settings.autoSyncDrive !== false && getDriveSessionStatus().connected) {
           try {
-            await uploadPageToGoogleDrive(latestStory, latestStory.pages[latestIdx], latestIdx);
+            await uploadPageToGoogleDrive(latestStory, updatedPage, latestLoc.pageIdx);
           } catch (driveErr) {
             console.warn('Auto-sync Drive skipped:', driveErr);
           }
@@ -183,15 +214,15 @@ export async function runMangaTranslationJob({ storyId, pageIds, onPageUpdated }
       if (onPageUpdated) onPageUpdated(latestStory, page.id);
 
       job.completed = i + 1;
-      job.percent = Math.round(((i + 1) / targetPages.length) * 100);
+      job.percent = Math.round(((i + 1) / targetPageIds.length) * 100);
       notify();
     }
 
     job.status = 'done';
     job.percent = 100;
-    job.stage = `Hoàn tất dịch & Redraw ${targetPages.length} trang!`;
+    job.stage = `Hoàn tất dịch ${targetPageIds.length} trang!`;
     notify();
-    showToast(`Hoàn tất dịch & Redraw <strong>${story.title}</strong> (${targetPages.length} trang)!`, 'success');
+    showToast(`Hoàn tất dịch <strong>${story.title}${chapterLabel}</strong> (${targetPageIds.length} trang)!`, 'success');
   } catch (err) {
     console.error(err);
     job.status = 'error';

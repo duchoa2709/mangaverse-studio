@@ -1074,9 +1074,11 @@ export async function renderMangaStudio(container, storyId, { initialChapterInde
     if (!page) return;
     runMangaTranslationJob({
       storyId: story.id,
+      chapterIndex: state.chapterIndex,
       pageIds: [page.id],
       onPageUpdated: (updatedStory) => {
         story = updatedStory;
+        chapterPages();
         if (!document.body.contains(container)) return;
         renderPageList();
         renderInspector();
@@ -1085,17 +1087,22 @@ export async function renderMangaStudio(container, storyId, { initialChapterInde
     });
   });
 
-  // Translate all untranslated (or all) pages
+  // Translate all untranslated (or all) pages in the CURRENT chapter
   container.querySelector('#translateAllPagesBtn')?.addEventListener('click', () => {
-    const pages = story.pages || [];
-    if (!pages.length) return;
+    const pages = chapterPages();
+    if (!pages.length) {
+      showToast('Chương này chưa có trang ảnh nào để dịch.', 'warning');
+      return;
+    }
     const pending = pages.filter((p) => p.status !== 'done');
     const targets = pending.length ? pending : pages;
     runMangaTranslationJob({
       storyId: story.id,
+      chapterIndex: state.chapterIndex,
       pageIds: targets.map((p) => p.id),
       onPageUpdated: (updatedStory) => {
         story = updatedStory;
+        chapterPages();
         if (!document.body.contains(container)) return;
         renderPageList();
         renderInspector();
