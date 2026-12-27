@@ -24,7 +24,7 @@ const mainView = document.getElementById('mainView');
 const appBody = document.getElementById('appBody');
 const appSidebar = document.getElementById('appSidebar');
 const sidebarBackdrop = document.getElementById('sidebarBackdrop');
-const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+const adminMenuToggleBtn = document.getElementById('adminMenuToggleBtn');
 const jobDrawer = document.getElementById('jobDrawer');
 const jobDrawerList = document.getElementById('jobDrawerList');
 const jobCenterBtn = document.getElementById('jobCenterBtn');
@@ -51,18 +51,93 @@ function getInitials(name = 'U') {
     .join('') || 'U';
 }
 
-function closeMobileSidebar() {
+function closeAdminSidebar() {
   appSidebar?.classList.remove('open');
   sidebarBackdrop?.classList.add('hidden');
 }
 
-function toggleMobileSidebar() {
+function toggleAdminSidebar() {
   const isOpen = appSidebar?.classList.toggle('open');
   sidebarBackdrop?.classList.toggle('hidden', !isOpen);
 }
 
-mobileMenuBtn?.addEventListener('click', toggleMobileSidebar);
-sidebarBackdrop?.addEventListener('click', closeMobileSidebar);
+adminMenuToggleBtn?.addEventListener('click', toggleAdminSidebar);
+sidebarBackdrop?.addEventListener('click', closeAdminSidebar);
+
+// Persist & restore exact route across F5 reloads via URL hash + localStorage
+const ROUTE_STORAGE_KEY = 'mangaverse_last_route';
+
+function serializeRouteToHash(route, payload = null) {
+  if (route === 'library') {
+    return payload?.typeFilter && payload.typeFilter !== 'all'
+      ? `#/library/${encodeURIComponent(payload.typeFilter)}`
+      : '#/library';
+  }
+  if (route === 'account') {
+    return `#/account/${encodeURIComponent(payload?.tab || 'profile')}`;
+  }
+  if (route === 'admin') {
+    return `#/admin/${encodeURIComponent(payload?.tab || 'branding')}`;
+  }
+  if (route === 'story-detail' && payload?.id) {
+    return `#/story-detail/${encodeURIComponent(payload.id)}`;
+  }
+  if (route === 'story' && payload?.id) {
+    const ch = typeof payload.chapterIndex === 'number' ? payload.chapterIndex : 0;
+    const mode = payload.mode === 'edit' ? 'edit' : 'read';
+    return `#/story/${encodeURIComponent(payload.id)}/${ch}/${mode}`;
+  }
+  return '#/library';
+}
+
+function parseRouteFromHash(hashStr = '') {
+  const clean = String(hashStr || '').replace(/^#\/?/, '').trim();
+  if (!clean) return null;
+  const parts = clean.split('/').map((p) => decodeURIComponent(p));
+  const [head, a, b, c] = parts;
+  if (head === 'library') return { name: 'library', payload: a ? { typeFilter: a } : null };
+  if (head === 'account') return { name: 'account', payload: { tab: a || 'profile' } };
+  if (head === 'admin') return { name: 'admin', payload: { tab: a || 'branding' } };
+  if (head === 'story-detail' && a) return { name: 'story-detail', payload: { id: a } };
+  if (head === 'story' && a) {
+    return {
+      name: 'story',
+      payload: {
+        id: a,
+        chapterIndex: b !== undefined && b !== '' ? Number(b) : 0,
+        mode: c === 'edit' ? 'edit' : 'read',
+      },
+    };
+  }
+  return null;
+}
+
+function saveCurrentRouteState(route, payload) {
+  const nextHash = serializeRouteToHash(route, payload);
+  if (window.location.hash !== nextHash) {
+    try {
+      window.history.replaceState(null, '', nextHash);
+    } catch {
+      window.location.hash = nextHash;
+    }
+  }
+  try {
+    localStorage.setItem(ROUTE_STORAGE_KEY, JSON.stringify({ name: route, payload: payload || null }));
+  } catch {}
+}
+
+function getSavedInitialRoute() {
+  const fromHash = parseRouteFromHash(window.location.hash);
+  if (fromHash) return fromHash;
+  try {
+    const raw = localStorage.getItem(ROUTE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.name) return parsed;
+    }
+  } catch {}
+  return { name: 'library', payload: null };
+}
 
 function applyUiTheme(theme = 'dark') {
   const mode = theme === 'light' ? 'light' : 'dark';
@@ -104,7 +179,17 @@ async function renderLeftSidebar() {
   if (!appSidebar) return;
   const [user, settings] = await Promise.all([getCurrentUser(), getSettings()]);
   const isAdmin = Boolean(user && user.role === 'admin');
-  const canEdit = canEditAndTranslate(user);
+
+  // Left tree sidebar applies ONLY to the single Admin account (and stays closed until clicked!)
+  if (adminMenuToggleBtn) {
+    adminMenuToggleBtn.classList.toggle('hidden', !isAdmin);
+  }
+  if (!isAdmin) {
+    closeAdminSidebar();
+    appSidebar.innerHTML = '';
+    return;
+  }
+
   const reportsCount = (settings.reports || []).length;
   const unreadNotis = (settings.notifications || []).filter(
     (n) => !n.read && (!n.targetUserId || n.targetUserId === user?.id)
@@ -122,6 +207,11 @@ async function renderLeftSidebar() {
   };
 
   appSidebar.innerHTML = `
+    <div class="row-between" style="padding:2px 8px 8px;border-bottom:1px solid var(--border)">
+      <strong style="font-size:13px">🛡️ Menu Quản Trị</strong>
+      <button type="button" id="closeAdminSidebarBtn" class="btn-icon" style="width:28px;height:28px" aria-label="Đóng">✕</button>
+    </div>
+
     <!-- Parent 1: Khám phá & Đọc truyện -->
     <div class="side-group ${collapsedGroups.has('read') ? 'collapsed' : ''}" data-sgroup="read">
       <button type="button" class="side-parent-btn" data-toggle-sgroup="read">
@@ -135,63 +225,49 @@ async function renderLeftSidebar() {
       </div>
     </div>
 
-    ${
-      user
-        ? `
-      <!-- Parent 2: Tài khoản cá nhân -->
-      <div class="side-group ${collapsedGroups.has('account') ? 'collapsed' : ''}" data-sgroup="account">
-        <button type="button" class="side-parent-btn" data-toggle-sgroup="account">
-          <span>👤 Tài khoản cá nhân</span>
-          <span class="chev">▾</span>
+    <!-- Parent 2: Tài khoản cá nhân -->
+    <div class="side-group ${collapsedGroups.has('account') ? 'collapsed' : ''}" data-sgroup="account">
+      <button type="button" class="side-parent-btn" data-toggle-sgroup="account">
+        <span>👤 Tài khoản cá nhân</span>
+        <span class="chev">▾</span>
+      </button>
+      <div class="side-children">
+        <button type="button" class="side-item ${isKeyActive('acc-profile') ? 'active' : ''}" data-snav="acc-profile"><span>🪪 Hồ sơ & Mật khẩu</span></button>
+        <button type="button" class="side-item ${isKeyActive('acc-history') ? 'active' : ''}" data-snav="acc-history"><span>🕒 Lịch sử đọc</span></button>
+        <button type="button" class="side-item ${isKeyActive('acc-activity') ? 'active' : ''}" data-snav="acc-activity">
+          <span>🔔 Thông báo & Bình luận</span>
+          ${unreadNotis > 0 ? `<span class="side-badge">${unreadNotis}</span>` : ''}
         </button>
-        <div class="side-children">
-          <button type="button" class="side-item ${isKeyActive('acc-profile') ? 'active' : ''}" data-snav="acc-profile"><span>🪪 Hồ sơ & Mật khẩu</span></button>
-          <button type="button" class="side-item ${isKeyActive('acc-history') ? 'active' : ''}" data-snav="acc-history"><span>🕒 Lịch sử đọc</span></button>
-          <button type="button" class="side-item ${isKeyActive('acc-activity') ? 'active' : ''}" data-snav="acc-activity">
-            <span>🔔 Thông báo & Bình luận</span>
-            ${unreadNotis > 0 ? `<span class="side-badge">${unreadNotis}</span>` : ''}
-          </button>
-          ${
-            canEdit
-              ? `<button type="button" class="side-item ${isKeyActive('acc-editor') ? 'active' : ''}" data-snav="acc-editor"><span>✏️ Bảng Biên Tập</span></button>`
-              : ''
-          }
-        </div>
+        <button type="button" class="side-item ${isKeyActive('acc-editor') ? 'active' : ''}" data-snav="acc-editor"><span>✏️ Bảng Biên Tập</span></button>
       </div>
-    `
-        : ''
-    }
+    </div>
 
-    ${
-      isAdmin
-        ? `
-      <!-- Parent 3: Quản trị hệ thống (Admin duy nhất) -->
-      <div class="side-group ${collapsedGroups.has('admin') ? 'collapsed' : ''}" data-sgroup="admin">
-        <button type="button" class="side-parent-btn" data-toggle-sgroup="admin">
-          <span>🛡️ Quản trị hệ thống</span>
-          <span class="chev">▾</span>
+    <!-- Parent 3: Quản trị hệ thống -->
+    <div class="side-group ${collapsedGroups.has('admin') ? 'collapsed' : ''}" data-sgroup="admin">
+      <button type="button" class="side-parent-btn" data-toggle-sgroup="admin">
+        <span>🛡️ Quản trị hệ thống</span>
+        <span class="chev">▾</span>
+      </button>
+      <div class="side-children">
+        <div class="side-sublabel">Nội dung & Xuất bản</div>
+        <button type="button" class="side-item indent-2" data-snav="act-new-manga"><span>➕ Thêm Manga mới</span></button>
+        <button type="button" class="side-item indent-2" data-snav="act-new-novel"><span>➕ Thêm Light Novel mới</span></button>
+        <button type="button" class="side-item indent-2 ${isKeyActive('adm-content') ? 'active' : ''}" data-snav="adm-content">
+          <span>📚 Truyện, 18+ & Báo lỗi</span>
+          ${reportsCount > 0 ? `<span class="side-badge">${reportsCount}</span>` : ''}
         </button>
-        <div class="side-children">
-          <div class="side-sublabel">Nội dung & Xuất bản</div>
-          <button type="button" class="side-item indent-2" data-snav="act-new-manga"><span>➕ Thêm Manga mới</span></button>
-          <button type="button" class="side-item indent-2" data-snav="act-new-novel"><span>➕ Thêm Light Novel mới</span></button>
-          <button type="button" class="side-item indent-2 ${isKeyActive('adm-content') ? 'active' : ''}" data-snav="adm-content">
-            <span>📚 Truyện, 18+ & Báo lỗi</span>
-            ${reportsCount > 0 ? `<span class="side-badge">${reportsCount}</span>` : ''}
-          </button>
-          <button type="button" class="side-item indent-2 ${isKeyActive('adm-genres') ? 'active' : ''}" data-snav="adm-genres"><span>🏷️ Quản lý Thể loại</span></button>
+        <button type="button" class="side-item indent-2 ${isKeyActive('adm-genres') ? 'active' : ''}" data-snav="adm-genres"><span>🏷️ Quản lý Thể loại</span></button>
 
-          <div class="side-sublabel">Hệ thống & Kết nối</div>
-          <button type="button" class="side-item indent-2 ${isKeyActive('adm-branding') ? 'active' : ''}" data-snav="adm-branding"><span>🎨 Thương hiệu & Logo</span></button>
-          <button type="button" class="side-item indent-2 ${isKeyActive('adm-users') ? 'active' : ''}" data-snav="adm-users"><span>👥 Tài khoản & Phân quyền</span></button>
-          <button type="button" class="side-item indent-2 ${isKeyActive('adm-ai') ? 'active' : ''}" data-snav="adm-ai"><span>🤖 Cài đặt AI, Drive & DB</span></button>
-          <button type="button" class="side-item indent-2 ${isKeyActive('adm-gmail') ? 'active' : ''}" data-snav="adm-gmail"><span>✉️ Cấu hình Gmail (OTP)</span></button>
-        </div>
+        <div class="side-sublabel">Hệ thống & Kết nối</div>
+        <button type="button" class="side-item indent-2 ${isKeyActive('adm-branding') ? 'active' : ''}" data-snav="adm-branding"><span>🎨 Thương hiệu & Logo</span></button>
+        <button type="button" class="side-item indent-2 ${isKeyActive('adm-users') ? 'active' : ''}" data-snav="adm-users"><span>👥 Tài khoản & Phân quyền</span></button>
+        <button type="button" class="side-item indent-2 ${isKeyActive('adm-ai') ? 'active' : ''}" data-snav="adm-ai"><span>🤖 Cài đặt AI, Drive & DB</span></button>
+        <button type="button" class="side-item indent-2 ${isKeyActive('adm-gmail') ? 'active' : ''}" data-snav="adm-gmail"><span>✉️ Cấu hình Gmail (OTP)</span></button>
       </div>
-    `
-        : ''
-    }
+    </div>
   `;
+
+  appSidebar.querySelector('#closeAdminSidebarBtn')?.addEventListener('click', closeAdminSidebar);
 
   appSidebar.querySelectorAll('[data-toggle-sgroup]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -205,7 +281,7 @@ async function renderLeftSidebar() {
   appSidebar.querySelectorAll('[data-snav]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const key = btn.getAttribute('data-snav');
-      closeMobileSidebar();
+      closeAdminSidebar();
       if (key === 'lib-all') return navigateTo('library', { typeFilter: 'all' });
       if (key === 'lib-manga') return navigateTo('library', { typeFilter: 'manga' });
       if (key === 'lib-novel') return navigateTo('library', { typeFilter: 'novel' });
@@ -275,9 +351,9 @@ async function refreshProviderBadge() {}
 
 async function navigateTo(route, payload = null) {
   currentRoute = { name: route, payload };
+  saveCurrentRouteState(route, payload);
   mainView.classList.remove('full-bleed');
-  appBody?.classList.toggle('no-sidebar', route === 'story');
-  closeMobileSidebar();
+  closeAdminSidebar();
 
   const requestLogin = (reason = '') => {
     openAuthModal({
@@ -471,11 +547,10 @@ window.addEventListener('mangaverse-auth-changed', () => {
   refreshAuthHeader();
 });
 
-// Boot app
+// Boot app — restore exact previous route on F5 reload!
 (async function init() {
   const cachedTheme = localStorage.getItem('mangaverse_ui_theme');
   if (cachedTheme) applyUiTheme(cachedTheme);
-  // If Supabase is configured (via settings or public-config.js), pull latest shared DB first!
   try {
     const sbCfg = await getActiveSupabaseConfig();
     if (sbCfg.configured) {
@@ -493,5 +568,12 @@ window.addEventListener('mangaverse-auth-changed', () => {
   await applyBranding(s);
   await refreshProviderBadge(s);
   await refreshAuthHeader();
-  await navigateTo('library');
+
+  const savedRoute = getSavedInitialRoute();
+  await navigateTo(savedRoute.name, savedRoute.payload);
+
+  window.addEventListener('hashchange', () => {
+    const parsed = parseRouteFromHash(window.location.hash);
+    if (parsed) navigateTo(parsed.name, parsed.payload);
+  });
 })();
