@@ -266,7 +266,9 @@ export function isAdultStory(story, settings) {
 
 export async function saveSettings(partial, { silent = false } = {}) {
   const current = await getSettings();
-  const next = { ...current, ...partial };
+  const next = silent
+    ? { ...current, ...partial }
+    : { ...current, ...partial, settingsUpdatedAt: Date.now() };
   await txPromise('settings', 'readwrite', (s) => s.put({ key: 'app_settings', value: next }));
   if (!silent) emitDbMutated('settings');
   return next;

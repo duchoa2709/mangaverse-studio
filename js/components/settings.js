@@ -493,7 +493,7 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
     try {
       const res = await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
       showToast(
-        `Đã đồng bộ ${res.storiesCount} truyện lên Supabase${
+        `Đã đồng bộ ${res.storiesCount} truyện & ${res.usersCount || 0} tài khoản lên Supabase${
           res.driveImagesUploaded > 0 ? ` (tự đẩy ${res.driveImagesUploaded} ảnh sang Google Drive)` : ''
         }${res.deletedCount > 0 ? `, xóa ${res.deletedCount} truyện đã bị xóa` : ''}!${
           res.driveConnected ? '' : ' Lưu ý: Google Drive chưa kết nối nên ảnh được lưu thẳng trong Supabase (tốn dung lượng 500MB).'

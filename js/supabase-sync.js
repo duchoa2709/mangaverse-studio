@@ -179,12 +179,65 @@ async function flushPendingDeletes(url, anonKey) {
   return pending.size;
 }
 
+function buildSharedSettings(settings) {
+  return {
+    siteName: settings.siteName,
+    siteSubtitle: settings.siteSubtitle,
+    siteLogoUrl: settings.siteLogoUrl,
+    genreTags: settings.genreTags,
+    adultTags: settings.adultTags,
+    customTags: settings.customTags,
+    users: settings.users,
+    reports: settings.reports,
+    notifications: settings.notifications,
+    emailjsServiceId: settings.emailjsServiceId,
+    emailjsTemplateId: settings.emailjsTemplateId,
+    emailjsPublicKey: settings.emailjsPublicKey,
+    settingsUpdatedAt: settings.settingsUpdatedAt || Date.now(),
+  };
+}
+
+export async function pushSettingsToSupabase() {
+  const { url, anonKey, configured } = await getActiveSupabaseConfig();
+  if (!configured) return { ok: false };
+
+  const settings = await getSettings();
+  await sbFetch(url, anonKey, 'mv_kv_settings', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify([
+      {
+        key: 'global_settings',
+        value: buildSharedSettings(settings),
+        updated_at: new Date().toISOString(),
+      },
+    ]),
+  });
+  await saveSettings({ lastSupabaseSyncAt: Date.now() }, { silent: true });
+  return { ok: true, usersCount: (settings.users || []).length };
+}
+
 export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
   const { url, anonKey, configured } = await getActiveSupabaseConfig();
   if (!configured) throw new Error('Chưa cấu hình Supabase URL & Anon Key.');
 
   const deletedCount = await flushPendingDeletes(url, anonKey);
   const [stories, settings] = await Promise.all([getAllStories(), getSettings()]);
+
+  // Push shared global settings (accounts, tags, branding, reports, notifications) FIRST
+  // so accounts & settings are always saved immediately even if a large story upload is slow or fails.
+  await sbFetch(url, anonKey, 'mv_kv_settings', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify([
+      {
+        key: 'global_settings',
+        value: buildSharedSettings(settings),
+        updated_at: new Date().toISOString(),
+      },
+    ]),
+  });
+
   let totalDriveUploads = 0;
 
   const rows = [];
@@ -217,34 +270,6 @@ export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
   rows.forEach((r) => synced.add(r.id));
   writeIdSet(SYNCED_IDS_KEY, synced);
 
-  // Push shared global settings (strip secret AI keys & local-only user session!)
-  const sharedSettings = {
-    siteName: settings.siteName,
-    siteSubtitle: settings.siteSubtitle,
-    siteLogoUrl: settings.siteLogoUrl,
-    genreTags: settings.genreTags,
-    adultTags: settings.adultTags,
-    customTags: settings.customTags,
-    users: settings.users,
-    reports: settings.reports,
-    notifications: settings.notifications,
-    emailjsServiceId: settings.emailjsServiceId,
-    emailjsTemplateId: settings.emailjsTemplateId,
-    emailjsPublicKey: settings.emailjsPublicKey,
-  };
-
-  await sbFetch(url, anonKey, 'mv_kv_settings', {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify([
-      {
-        key: 'global_settings',
-        value: sharedSettings,
-        updated_at: new Date().toISOString(),
-      },
-    ]),
-  });
-
   if (failed.length) {
     throw new Error(
       `Đã đồng bộ ${rows.length - failed.length}/${rows.length} truyện. Lỗi: ${failed.join(' | ').slice(0, 300)}${
@@ -257,6 +282,7 @@ export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
   await saveSettings({ lastSupabaseSyncAt: now }, { silent: true });
   return {
     storiesCount: rows.length,
+    usersCount: (settings.users || []).length,
     driveImagesUploaded: totalDriveUploads,
     deletedCount,
     syncedAt: now,
@@ -334,8 +360,16 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
   }
 
   const currentLocal = await getSettings();
-  const mergedSettings = remoteSettings
-    ? {
+  let mergedSettings = currentLocal;
+  if (remoteSettings) {
+    const localTs = currentLocal.settingsUpdatedAt || 0;
+    const remoteTs = remoteSettings.settingsUpdatedAt || 0;
+    if (localTs > remoteTs) {
+      // Keep newer local accounts/settings and push them right away
+      mergedSettings = currentLocal;
+      localNewer = true;
+    } else {
+      mergedSettings = {
         ...currentLocal,
         ...remoteSettings,
         // Keep local user login session & local API keys untouched!
@@ -345,8 +379,27 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
         provider: currentLocal.provider,
         supabaseUrl: currentLocal.supabaseUrl || url,
         supabaseAnonKey: currentLocal.supabaseAnonKey || anonKey,
+      };
+      // Legacy remote row without settingsUpdatedAt: preserve any extra local users missing remotely
+      if (!remoteSettings.settingsUpdatedAt && Array.isArray(currentLocal.users)) {
+        const remoteUsers = Array.isArray(remoteSettings.users) ? [...remoteSettings.users] : [];
+        const remoteUserIds = new Set(remoteUsers.map((u) => u && u.id).filter(Boolean));
+        let added = false;
+        for (const lu of currentLocal.users) {
+          if (lu && lu.id && !remoteUserIds.has(lu.id)) {
+            remoteUsers.push(lu);
+            remoteUserIds.add(lu.id);
+            added = true;
+          }
+        }
+        if (added) {
+          mergedSettings.users = remoteUsers;
+          mergedSettings.settingsUpdatedAt = Date.now();
+          localNewer = true;
+        }
       }
-    : currentLocal;
+    }
+  }
 
   await importAllData(
     { stories, settings: mergedSettings },
@@ -357,28 +410,47 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
   return { ok: true, empty: false, storiesCount: stories.length, localNewer };
 }
 
-let sbTimer = null;
+let sbSettingsTimer = null;
+let sbStoryTimer = null;
 let sbAutoInit = false;
 
 export function initAutoSupabaseSync() {
   if (sbAutoInit) return;
   sbAutoInit = true;
 
-  onDbMutated(() => {
-    clearTimeout(sbTimer);
-    sbTimer = setTimeout(async () => {
-      try {
-        const s = await getSettings();
-        const cfg = await getActiveSupabaseConfig();
-        if (!cfg.configured || s.autoSyncSupabase === false) return;
-        await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
-      } catch (err) {
-        console.warn('Auto Supabase sync failed:', err.message);
+  onDbMutated((kind) => {
+    if (kind === 'settings') {
+      clearTimeout(sbSettingsTimer);
+      sbSettingsTimer = setTimeout(async () => {
         try {
-          const { showToast } = await import('./jobs.js');
-          showToast(`Tự động đồng bộ Supabase thất bại: ${err.message}`, 'error', 6500);
-        } catch {}
-      }
-    }, 1800);
+          const s = await getSettings();
+          const cfg = await getActiveSupabaseConfig();
+          if (!cfg.configured || s.autoSyncSupabase === false) return;
+          await pushSettingsToSupabase();
+        } catch (err) {
+          console.warn('Auto Supabase settings sync failed:', err.message);
+          try {
+            const { showToast } = await import('./jobs.js');
+            showToast(`Tự động đồng bộ tài khoản/cài đặt Supabase thất bại: ${err.message}`, 'error', 6500);
+          } catch {}
+        }
+      }, 350);
+    } else {
+      clearTimeout(sbStoryTimer);
+      sbStoryTimer = setTimeout(async () => {
+        try {
+          const s = await getSettings();
+          const cfg = await getActiveSupabaseConfig();
+          if (!cfg.configured || s.autoSyncSupabase === false) return;
+          await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
+        } catch (err) {
+          console.warn('Auto Supabase sync failed:', err.message);
+          try {
+            const { showToast } = await import('./jobs.js');
+            showToast(`Tự động đồng bộ Supabase thất bại: ${err.message}`, 'error', 6500);
+          } catch {}
+        }
+      }, 1500);
+    }
   });
 }
