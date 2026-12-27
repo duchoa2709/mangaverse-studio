@@ -392,7 +392,16 @@ export async function makeDriveFilePublic(fileId) {
 }
 
 export function getDrivePublicImageUrl(fileId) {
-  return `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}`;
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`;
+}
+
+export function extractDriveFileId(url = '') {
+  const s = String(url || '');
+  const m1 = s.match(/lh3\.googleusercontent\.com\/d\/([^/?#]+)/i);
+  if (m1) return decodeURIComponent(m1[1]);
+  const m2 = s.match(/drive\.google\.com\/(?:thumbnail\?id=|uc\?.*id=|file\/d\/)([^&/?#]+)/i);
+  if (m2) return decodeURIComponent(m2[1]);
+  return null;
 }
 
 // Upload any base64 dataUrl image to Google Drive (public viewer link) and return { fileId, url }
@@ -514,11 +523,23 @@ export function initAutoDriveDbSync(onStatus) {
 // ============================================================
 export function checkImageLoadable(src) {
   if (!src) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img.naturalWidth > 0);
-    img.onerror = () => resolve(false);
-    img.src = src;
+  const tryLoad = (url) =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => resolve(img.naturalWidth > 0);
+      img.onerror = () => resolve(false);
+      img.src = url;
+    });
+
+  return tryLoad(src).then(async (ok) => {
+    if (ok) return true;
+    const driveId = extractDriveFileId(src);
+    if (driveId) {
+      const alt = getDrivePublicImageUrl(driveId);
+      if (alt !== src && (await tryLoad(alt))) return true;
+    }
+    return false;
   });
 }
 

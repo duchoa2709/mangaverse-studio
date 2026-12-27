@@ -97,11 +97,12 @@ function parseRouteFromHash(hashStr = '') {
   return null;
 }
 
-function saveCurrentRouteState(route, payload) {
+function saveCurrentRouteState(route, payload, { replace = false } = {}) {
   const nextHash = serializeRouteToHash(route, payload);
   if (window.location.hash !== nextHash) {
     try {
-      window.history.replaceState(null, '', nextHash);
+      if (replace) window.history.replaceState(null, '', nextHash);
+      else window.history.pushState(null, '', nextHash);
     } catch {
       window.location.hash = nextHash;
     }

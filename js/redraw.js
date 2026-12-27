@@ -3,19 +3,43 @@ import { getFontById } from './fonts.js';
 // Cache loaded HTMLImageElement instances by dataUrl
 const imageCache = new Map();
 
+function extractDriveId(url = '') {
+  const s = String(url || '');
+  const m1 = s.match(/lh3\.googleusercontent\.com\/d\/([^/?#]+)/i);
+  if (m1) return decodeURIComponent(m1[1]);
+  const m2 = s.match(/drive\.google\.com\/(?:thumbnail\?id=|uc\?.*id=|file\/d\/)([^&/?#]+)/i);
+  if (m2) return decodeURIComponent(m2[1]);
+  return null;
+}
+
 export function loadImage(src) {
   if (imageCache.has(src)) {
     return Promise.resolve(imageCache.get(src));
   }
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
+  const attempt = (url, useCors = false) =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      if (useCors) img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    });
+
+  const isData = String(src || '').startsWith('data:');
+  return attempt(src, !isData)
+    .catch(() => (isData ? Promise.reject() : attempt(src, false)))
+    .catch(() => {
+      const driveId = extractDriveId(src);
+      if (!driveId) throw new Error('Image load failed');
+      const alt = `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`;
+      if (alt === src) throw new Error('Image load failed');
+      return attempt(alt, false);
+    })
+    .then((img) => {
       imageCache.set(src, img);
-      resolve(img);
-    };
-    img.onerror = reject;
-    img.src = src;
-  });
+      return img;
+    });
 }
 
 // Wrap text cleanly into lines fitting maxWidth

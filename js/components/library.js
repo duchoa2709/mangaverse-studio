@@ -262,7 +262,7 @@ export async function renderLibraryView(container, { onOpenStory, onOpenDetail, 
               return `
               <div class="continue-card" data-open-id="${s.id}">
                 <div class="continue-thumb" style="${!s.coverUrl ? `background:${s.coverGradient || COVER_GRADIENTS[0]}` : ''}">
-                  ${s.coverUrl ? `<img src="${s.coverUrl}" alt="" />` : ''}
+                  ${s.coverUrl ? `<img src="${s.coverUrl}" referrerpolicy="no-referrer" alt="" />` : ''}
                 </div>
                 <div class="continue-info">
                   <div>
@@ -334,7 +334,7 @@ export async function renderLibraryView(container, { onOpenStory, onOpenDetail, 
                     <div class="story-cover">
                       ${
                         s.coverUrl
-                          ? `<img src="${s.coverUrl}" alt="${escapeHtml(s.title)}" />`
+                          ? `<img src="${s.coverUrl}" referrerpolicy="no-referrer" alt="${escapeHtml(s.title)}" />`
                           : `<div class="story-cover-placeholder" style="background:${s.coverGradient || COVER_GRADIENTS[0]}">
                               <h3>${escapeHtml(s.title)}</h3>
                             </div>`
@@ -398,9 +398,18 @@ export async function renderLibraryView(container, { onOpenStory, onOpenDetail, 
     openCreateStoryModal('manga', { allTags, onCreated: (story) => onOpenStory(story.id) })
   );
 
-  container.querySelector('#libSearchInput')?.addEventListener('input', (e) => {
-    filterState.query = e.target.value;
-    renderLibraryView(container, { onOpenStory, onRequestLogin });
+  container.querySelector('#libSearchInput')?.addEventListener('input', async (e) => {
+    const val = e.target.value;
+    const pos = e.target.selectionStart ?? val.length;
+    filterState.query = val;
+    await renderLibraryView(container, { onOpenStory, onOpenDetail, onRequestLogin });
+    const nextInp = container.querySelector('#libSearchInput');
+    if (nextInp) {
+      nextInp.focus();
+      try {
+        nextInp.setSelectionRange(pos, pos);
+      } catch {}
+    }
   });
 
   container.querySelectorAll('.seg-tab').forEach((btn) => {

@@ -218,7 +218,25 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
   const storyRows = await storiesRes.json();
   const settingRows = await settingsRes.json();
 
-  const stories = Array.isArray(storyRows) ? storyRows.map((r) => r.data).filter((s) => s && s.id) : [];
+  const normalizeDriveUrlsInStory = (st) => {
+    const fixUrl = (u) => {
+      if (typeof u !== 'string') return u;
+      const m = u.match(/lh3\.googleusercontent\.com\/d\/([^/?#]+)/i);
+      return m ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(decodeURIComponent(m[1]))}&sz=w1600` : u;
+    };
+    st.coverUrl = fixUrl(st.coverUrl);
+    (st.volumes || []).forEach((v) => (v.coverUrl = fixUrl(v.coverUrl)));
+    (st.pages || []).forEach((p) => (p.imageDataUrl = fixUrl(p.imageDataUrl)));
+    (st.chapters || []).forEach((ch) => {
+      (ch.pages || []).forEach((p) => (p.imageDataUrl = fixUrl(p.imageDataUrl)));
+      (ch.images || []).forEach((im) => (im.dataUrl = fixUrl(im.dataUrl)));
+    });
+    return st;
+  };
+
+  const stories = Array.isArray(storyRows)
+    ? storyRows.map((r) => r.data).filter((s) => s && s.id).map(normalizeDriveUrlsInStory)
+    : [];
   const remoteSettings = Array.isArray(settingRows) && settingRows[0]?.value ? settingRows[0].value : null;
 
   if (stories.length === 0 && !remoteSettings) {

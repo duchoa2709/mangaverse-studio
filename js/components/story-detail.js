@@ -299,7 +299,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
           <div class="detail-main-cover" id="mainCoverBox" title="Bấm để phóng to ảnh bìa chính">
             ${
               story.coverUrl
-                ? `<img src="${esc(story.coverUrl)}" alt="${esc(story.title)}" />`
+                ? `<img src="${esc(story.coverUrl)}" referrerpolicy="no-referrer" alt="${esc(story.title)}" />`
                 : `<div class="story-cover-placeholder" style="background:${story.coverGradient || 'linear-gradient(135deg,#312e81,#0ea5e9)'}">
                     <h3>${esc(story.title)}</h3>
                   </div>`
@@ -395,7 +395,7 @@ export async function renderStoryDetailView(container, storyId, { onBack, onRead
                   <div class="volume-cover-box" data-zoom-vol-cov="${vol.id}" title="Bấm để xem ảnh bìa ${esc(vol.title)}">
                     ${
                       coverSrc
-                        ? `<img src="${esc(coverSrc)}" alt="${esc(vol.title)}" />`
+                        ? `<img src="${esc(coverSrc)}" referrerpolicy="no-referrer" alt="${esc(vol.title)}" />`
                         : `<div class="story-cover-placeholder" style="background:${story.coverGradient || 'linear-gradient(135deg,#312e81,#0ea5e9)'};padding:12px">
                             <h3 style="font-size:14px">${esc(vol.title)}</h3>
                           </div>`

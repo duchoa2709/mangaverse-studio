@@ -712,7 +712,7 @@ export async function renderMangaStudio(container, storyId, { initialChapterInde
             ${
               isMissing
                 ? `<div class="page-thumb-img" style="display:grid;place-items:center;background:rgba(239,68,68,0.16);color:#fca5a5;font-size:18px">⚠️</div>`
-                : `<img class="page-thumb-img" src="${p.imageDataUrl}" alt="" />`
+                : `<img class="page-thumb-img" src="${p.imageDataUrl}" referrerpolicy="no-referrer" alt="" />`
             }
             <div class="page-thumb-meta">
               <strong>Trang ${idx + 1}</strong>
