@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS public.mv_stories (
 ALTER TABLE public.mv_kv_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mv_stories ENABLE ROW LEVEL SECURITY;
 
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mv_kv_settings TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mv_stories TO anon, authenticated;
+
 DROP POLICY IF EXISTS "Allow read settings" ON public.mv_kv_settings;
 CREATE POLICY "Allow read settings" ON public.mv_kv_settings FOR SELECT USING (true);
 DROP POLICY IF EXISTS "Allow write settings" ON public.mv_kv_settings;
@@ -40,7 +44,8 @@ CREATE POLICY "Allow write stories" ON public.mv_stories FOR ALL USING (true) WI
 
 export async function getActiveSupabaseConfig(overrideUrl = '', overrideKey = '') {
   const s = await getSettings();
-  const url = (overrideUrl || s.supabaseUrl || PUBLIC_CONFIG.supabaseUrl || '').trim().replace(/\/+$/, '');
+  const rawUrl = (overrideUrl || s.supabaseUrl || PUBLIC_CONFIG.supabaseUrl || '').trim();
+  const url = rawUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
   const anonKey = (overrideKey || s.supabaseAnonKey || PUBLIC_CONFIG.supabaseAnonKey || '').trim();
   return { url, anonKey, configured: Boolean(url && anonKey) };
 }

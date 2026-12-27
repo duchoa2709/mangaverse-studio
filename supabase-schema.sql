@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS public.mv_stories (
 ALTER TABLE public.mv_kv_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mv_stories ENABLE ROW LEVEL SECURITY;
 
+-- Cấp quyền đọc/ghi cho role anon & authenticated
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mv_kv_settings TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mv_stories TO anon, authenticated;
+
 -- Policy cho phép ứng dụng MangaVerse Studio đọc/ghi qua Anon Key
 DROP POLICY IF EXISTS "Allow read settings" ON public.mv_kv_settings;
 CREATE POLICY "Allow read settings" ON public.mv_kv_settings FOR SELECT USING (true);
