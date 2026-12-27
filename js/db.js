@@ -73,15 +73,15 @@ export async function getStory(id) {
   return txPromise('stories', 'readonly', (s) => s.get(id));
 }
 
-export async function saveStory(story) {
+export async function saveStory(story, { silent = false, preserveUpdatedAt = false } = {}) {
   const now = Date.now();
   const payload = {
     ...story,
-    updatedAt: now,
+    updatedAt: preserveUpdatedAt ? (story.updatedAt || now) : now,
     createdAt: story.createdAt || now,
   };
   await txPromise('stories', 'readwrite', (s) => s.put(payload));
-  emitDbMutated('story');
+  if (!silent) emitDbMutated('story');
   return payload;
 }
 

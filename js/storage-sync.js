@@ -4,6 +4,7 @@ import {
   deleteHandle,
   getSettings,
   saveSettings,
+  getAllStories,
   saveStory,
   exportAllData,
   importAllData,
@@ -21,6 +22,9 @@ const driveSession = {
   rootFolderId: null,
   userEmail: '',
 };
+
+// Cache folder creation/lookup promises so concurrent uploads never create duplicate folders
+const folderPromiseCache = new Map();
 
 export function sanitizeFileName(name = 'item') {
   return String(name)
@@ -207,6 +211,7 @@ export function disconnectGoogleDrive() {
   driveSession.expiresAt = 0;
   driveSession.rootFolderId = null;
   driveSession.userEmail = '';
+  folderPromiseCache.clear();
 }
 
 async function driveFetch(url, options = {}) {
@@ -228,29 +233,56 @@ async function driveFetch(url, options = {}) {
 }
 
 async function ensureDriveFolder(name, parentId = null) {
-  const qParts = [
-    `mimeType='application/vnd.google-apps.folder'`,
-    `name='${name.replace(/'/g, "\\'")}'`,
-    'trashed=false',
-  ];
-  if (parentId) qParts.push(`'${parentId}' in parents`);
-  const searchRes = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(qParts.join(' and '))}&fields=files(id,name)`
-  );
-  const data = await searchRes.json();
-  if (data.files && data.files.length > 0) return data.files[0].id;
+  const key = `${parentId || 'ROOT'}::${name}`;
+  if (folderPromiseCache.has(key)) {
+    return folderPromiseCache.get(key);
+  }
+  const promise = (async () => {
+    const qParts = [
+      `mimeType='application/vnd.google-apps.folder'`,
+      `name='${name.replace(/'/g, "\\'")}'`,
+      'trashed=false',
+    ];
+    if (parentId) qParts.push(`'${parentId}' in parents`);
+    const searchRes = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(qParts.join(' and '))}&orderBy=createdTime%20asc&fields=files(id,name)`
+    );
+    const data = await searchRes.json();
+    if (data.files && data.files.length > 0) return data.files[0].id;
 
-  const createRes = await driveFetch('https://www.googleapis.com/drive/v3/files', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name,
-      mimeType: 'application/vnd.google-apps.folder',
-      ...(parentId ? { parents: [parentId] } : {}),
-    }),
+    const createRes = await driveFetch('https://www.googleapis.com/drive/v3/files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        mimeType: 'application/vnd.google-apps.folder',
+        ...(parentId ? { parents: [parentId] } : {}),
+      }),
+    });
+    const created = await createRes.json();
+    return created.id;
+  })().catch((err) => {
+    folderPromiseCache.delete(key);
+    throw err;
   });
-  const created = await createRes.json();
-  return created.id;
+  folderPromiseCache.set(key, promise);
+  return promise;
+}
+
+async function findDriveFileInFolder(fileName, parentId) {
+  if (!parentId || !fileName) return null;
+  const escaped = String(fileName).replace(/'/g, "\\'");
+  const q = [
+    `name='${escaped}'`,
+    `'${parentId}' in parents`,
+    'trashed=false',
+    `mimeType!='application/vnd.google-apps.folder'`,
+  ].join(' and ');
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)`
+  );
+  const data = await res.json();
+  return data.files && data.files.length > 0 ? data.files[0] : null;
 }
 
 export async function connectGoogleDrive(clientIdInput = null) {
@@ -336,8 +368,22 @@ export async function uploadPageToGoogleDrive(story, page, pageIndex, translated
 
   let origId = page.storage?.driveFileId || null;
   if (page.imageDataUrl) {
-    const upOrig = await uploadBlobToDrive(dataUrlToBlob(page.imageDataUrl), origName, storyFolderId, origId);
-    origId = upOrig.id;
+    if (String(page.imageDataUrl).startsWith('data:')) {
+      if (!origId) {
+        const existingOrig = await findDriveFileInFolder(origName, storyFolderId);
+        origId = existingOrig?.id || null;
+      }
+      const upOrig = await uploadBlobToDrive(dataUrlToBlob(page.imageDataUrl), origName, storyFolderId, origId);
+      origId = upOrig.id;
+    } else {
+      origId = origId || extractDriveFileId(page.imageDataUrl) || null;
+    }
+  }
+
+  let transId = page.storage?.driveTranslatedFileId || null;
+  if (!transId) {
+    const existingTrans = await findDriveFileInFolder(transName, storyFolderId);
+    transId = existingTrans?.id || null;
   }
 
   const finalTransUrl = translatedDataUrl || (await renderPageToPngDataUrl(page));
@@ -345,7 +391,7 @@ export async function uploadPageToGoogleDrive(story, page, pageIndex, translated
     dataUrlToBlob(finalTransUrl),
     transName,
     storyFolderId,
-    page.storage?.driveTranslatedFileId || null
+    transId
   );
 
   page.storage = {
@@ -405,7 +451,8 @@ export function extractDriveFileId(url = '') {
 }
 
 // Upload any base64 dataUrl image to Google Drive (public viewer link) and return { fileId, url }
-export async function uploadImageDataUrlToDrivePublic(dataUrl, fileName, storyTitle = 'Assets') {
+// Updates existing file with the same name in place (PATCH) instead of creating duplicate copies.
+export async function uploadImageDataUrlToDrivePublic(dataUrl, fileName, storyTitle = 'Assets', { existingFileId = null } = {}) {
   if (!getDriveSessionStatus().connected) {
     throw new Error('Chưa kết nối Google Drive để tải ảnh lên.');
   }
@@ -414,13 +461,111 @@ export async function uploadImageDataUrlToDrivePublic(dataUrl, fileName, storyTi
     driveSession.rootFolderId = await ensureDriveFolder(settings.googleDriveFolderName || 'MangaVerse Studio');
   }
   const folderId = await ensureDriveFolder(sanitizeFileName(storyTitle), driveSession.rootFolderId);
+  let targetId = existingFileId || null;
+  if (!targetId) {
+    const existing = await findDriveFileInFolder(fileName, folderId);
+    targetId = existing?.id || null;
+  }
   const blob = dataUrlToBlob(dataUrl);
-  const uploaded = await uploadBlobToDrive(blob, fileName, folderId, null);
-  await makeDriveFilePublic(uploaded.id);
+  const uploaded = await uploadBlobToDrive(blob, fileName, folderId, targetId);
+  try {
+    await makeDriveFilePublic(uploaded.id);
+  } catch (err) {
+    if (!targetId) throw err;
+  }
   return {
     fileId: uploaded.id,
     url: getDrivePublicImageUrl(uploaded.id),
   };
+}
+
+// Safely move duplicate files (same name in the same app folder) to Trash, keeping all active story references
+export async function cleanupDuplicateDriveFiles() {
+  if (!getDriveSessionStatus().connected) {
+    throw new Error('Chưa kết nối Google Drive. Hãy kết nối trước khi dọn file trùng.');
+  }
+  const settings = await getSettings();
+  if (!driveSession.rootFolderId) {
+    driveSession.rootFolderId = await ensureDriveFolder(settings.googleDriveFolderName || 'MangaVerse Studio');
+  }
+  const rootId = driveSession.rootFolderId;
+
+  // Collect every Drive file ID currently referenced by any story so we never trash an active image
+  const stories = await getAllStories();
+  const referencedIds = new Set();
+  const addRef = (val) => {
+    if (!val) return;
+    const id = extractDriveFileId(val) || (typeof val === 'string' && !val.includes('/') && !val.includes(':') ? val : null);
+    if (id) referencedIds.add(id);
+  };
+  for (const st of stories) {
+    addRef(st.coverUrl);
+    for (const v of st.volumes || []) addRef(v.coverUrl);
+    for (const p of st.pages || []) {
+      addRef(p.imageDataUrl);
+      addRef(p.storage?.driveFileId);
+      addRef(p.storage?.driveTranslatedFileId);
+    }
+    for (const ch of st.chapters || []) {
+      for (const p of ch.pages || []) {
+        addRef(p.imageDataUrl);
+        addRef(p.storage?.driveFileId);
+        addRef(p.storage?.driveTranslatedFileId);
+      }
+      for (const im of ch.images || []) addRef(im.dataUrl);
+    }
+  }
+
+  const listAll = async (q, fields) => {
+    const items = [];
+    let pageToken = '';
+    do {
+      const url =
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}` +
+        `&pageSize=1000&orderBy=modifiedTime%20desc&fields=${encodeURIComponent(`nextPageToken,files(${fields})`)}` +
+        (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '');
+      const res = await driveFetch(url);
+      const data = await res.json();
+      if (Array.isArray(data.files)) items.push(...data.files);
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+    return items;
+  };
+
+  const subfolders = await listAll(
+    `mimeType='application/vnd.google-apps.folder' and '${rootId}' in parents and trashed=false`,
+    'id,name,modifiedTime'
+  );
+  const folderIds = [rootId, ...subfolders.map((f) => f.id)];
+  let trashedCount = 0;
+
+  for (const folderId of folderIds) {
+    const files = await listAll(
+      `'${folderId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`,
+      'id,name,modifiedTime'
+    );
+    const byName = new Map();
+    for (const f of files) {
+      if (!byName.has(f.name)) byName.set(f.name, []);
+      byName.get(f.name).push(f);
+    }
+    for (const list of byName.values()) {
+      if (list.length <= 1) continue;
+      const refMatches = list.filter((f) => referencedIds.has(f.id));
+      const keepSet = new Set(refMatches.length > 0 ? refMatches.map((f) => f.id) : [list[0].id]);
+      for (const f of list) {
+        if (keepSet.has(f.id)) continue;
+        await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trashed: true }),
+        });
+        trashedCount++;
+      }
+    }
+  }
+
+  return { trashedCount, foldersScanned: folderIds.length };
 }
 
 // ============================================================

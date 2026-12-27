@@ -2,6 +2,7 @@ import {
   getSettings,
   saveSettings,
   getAllStories,
+  saveStory,
   importAllData,
   onDbMutated,
 } from './db.js';
@@ -86,6 +87,7 @@ async function offloadStoryImagesToDrive(story) {
   let uploadedCount = 0;
 
   // 1. Main cover
+  const origMainCover = story.coverUrl;
   if (isHeavyBase64Image(clone.coverUrl)) {
     const up = await uploadImageDataUrlToDrivePublic(
       clone.coverUrl,
@@ -96,17 +98,21 @@ async function offloadStoryImagesToDrive(story) {
     uploadedCount++;
   }
 
-  // 2. Volume covers
+  // 2. Volume covers (reuse main cover URL if volume uses the exact same image!)
   for (let i = 0; i < (clone.volumes || []).length; i++) {
     const v = clone.volumes[i];
     if (isHeavyBase64Image(v.coverUrl)) {
-      const up = await uploadImageDataUrlToDrivePublic(
-        v.coverUrl,
-        `${sanitizeFileName(clone.title)}_vol${i + 1}_cover.png`,
-        clone.title
-      );
-      v.coverUrl = up.url;
-      uploadedCount++;
+      if (v.coverUrl === origMainCover && clone.coverUrl !== origMainCover) {
+        v.coverUrl = clone.coverUrl;
+      } else {
+        const up = await uploadImageDataUrlToDrivePublic(
+          v.coverUrl,
+          `${sanitizeFileName(clone.title)}_vol${i + 1}_cover.png`,
+          clone.title
+        );
+        v.coverUrl = up.url;
+        uploadedCount++;
+      }
     }
   }
 
@@ -117,7 +123,9 @@ async function offloadStoryImagesToDrive(story) {
       const pg = ch.pages[p];
       if (isHeavyBase64Image(pg.imageDataUrl)) {
         const fname = pg.storage?.originalFileName || `ch${c + 1}_p${String(p + 1).padStart(3, '0')}.png`;
-        const up = await uploadImageDataUrlToDrivePublic(pg.imageDataUrl, fname, clone.title);
+        const up = await uploadImageDataUrlToDrivePublic(pg.imageDataUrl, fname, clone.title, {
+          existingFileId: pg.storage?.driveFileId || null,
+        });
         pg.imageDataUrl = up.url;
         pg.storage = { ...(pg.storage || {}), driveFileId: up.fileId, drivePublicUrl: up.url };
         uploadedCount++;
@@ -217,77 +225,93 @@ export async function pushSettingsToSupabase() {
   return { ok: true, usersCount: (settings.users || []).length };
 }
 
+let pushInFlightPromise = null;
+
 export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
-  const { url, anonKey, configured } = await getActiveSupabaseConfig();
-  if (!configured) throw new Error('Chưa cấu hình Supabase URL & Anon Key.');
+  if (pushInFlightPromise) {
+    return pushInFlightPromise;
+  }
 
-  const deletedCount = await flushPendingDeletes(url, anonKey);
-  const [stories, settings] = await Promise.all([getAllStories(), getSettings()]);
+  pushInFlightPromise = (async () => {
+    const { url, anonKey, configured } = await getActiveSupabaseConfig();
+    if (!configured) throw new Error('Chưa cấu hình Supabase URL & Anon Key.');
 
-  // Push shared global settings (accounts, tags, branding, reports, notifications) FIRST
-  // so accounts & settings are always saved immediately even if a large story upload is slow or fails.
-  await sbFetch(url, anonKey, 'mv_kv_settings', {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: JSON.stringify([
-      {
-        key: 'global_settings',
-        value: buildSharedSettings(settings),
+    const deletedCount = await flushPendingDeletes(url, anonKey);
+    const [stories, settings] = await Promise.all([getAllStories(), getSettings()]);
+
+    // Push shared global settings (accounts, tags, branding, reports, notifications) FIRST
+    // so accounts & settings are always saved immediately even if a large story upload is slow or fails.
+    await sbFetch(url, anonKey, 'mv_kv_settings', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify([
+        {
+          key: 'global_settings',
+          value: buildSharedSettings(settings),
+          updated_at: new Date().toISOString(),
+        },
+      ]),
+    });
+
+    let totalDriveUploads = 0;
+
+    const rows = [];
+    for (const st of stories) {
+      const { story: prepared, uploadedCount } = offloadToDrive
+        ? await offloadStoryImagesToDrive(st)
+        : { story: st, uploadedCount: 0 };
+      if (offloadToDrive && uploadedCount > 0) {
+        // Persist Drive URLs back to local IndexedDB so subsequent syncs never re-upload the same base64 images
+        await saveStory(prepared, { silent: true, preserveUpdatedAt: true });
+      }
+      totalDriveUploads += uploadedCount;
+      rows.push({
+        id: prepared.id,
+        data: prepared,
         updated_at: new Date().toISOString(),
-      },
-    ]),
+      });
+    }
+
+    // Upload story-by-story so one heavy story (many base64 images) can't make the whole sync fail
+    const failed = [];
+    for (const row of rows) {
+      try {
+        await sbFetch(url, anonKey, 'mv_stories', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify([row]),
+        });
+      } catch (err) {
+        failed.push(`${row.data?.title || row.id}: ${err.message}`);
+      }
+    }
+    const synced = readIdSet(SYNCED_IDS_KEY);
+    rows.forEach((r) => synced.add(r.id));
+    writeIdSet(SYNCED_IDS_KEY, synced);
+
+    if (failed.length) {
+      throw new Error(
+        `Đã đồng bộ ${rows.length - failed.length}/${rows.length} truyện. Lỗi: ${failed.join(' | ').slice(0, 300)}${
+          !offloadToDrive ? ' (Gợi ý: kết nối Google Drive để đẩy ảnh nặng sang Drive, giúp dữ liệu gửi lên Supabase nhẹ hơn)' : ''
+        }`
+      );
+    }
+
+    const now = Date.now();
+    await saveSettings({ lastSupabaseSyncAt: now }, { silent: true });
+    return {
+      storiesCount: rows.length,
+      usersCount: (settings.users || []).length,
+      driveImagesUploaded: totalDriveUploads,
+      deletedCount,
+      syncedAt: now,
+      driveConnected: offloadToDrive,
+    };
+  })().finally(() => {
+    pushInFlightPromise = null;
   });
 
-  let totalDriveUploads = 0;
-
-  const rows = [];
-  for (const st of stories) {
-    const { story: prepared, uploadedCount } = offloadToDrive
-      ? await offloadStoryImagesToDrive(st)
-      : { story: st, uploadedCount: 0 };
-    totalDriveUploads += uploadedCount;
-    rows.push({
-      id: prepared.id,
-      data: prepared,
-      updated_at: new Date().toISOString(),
-    });
-  }
-
-  // Upload story-by-story so one heavy story (many base64 images) can't make the whole sync fail
-  const failed = [];
-  for (const row of rows) {
-    try {
-      await sbFetch(url, anonKey, 'mv_stories', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify([row]),
-      });
-    } catch (err) {
-      failed.push(`${row.data?.title || row.id}: ${err.message}`);
-    }
-  }
-  const synced = readIdSet(SYNCED_IDS_KEY);
-  rows.forEach((r) => synced.add(r.id));
-  writeIdSet(SYNCED_IDS_KEY, synced);
-
-  if (failed.length) {
-    throw new Error(
-      `Đã đồng bộ ${rows.length - failed.length}/${rows.length} truyện. Lỗi: ${failed.join(' | ').slice(0, 300)}${
-        !offloadToDrive ? ' (Gợi ý: kết nối Google Drive để đẩy ảnh nặng sang Drive, giúp dữ liệu gửi lên Supabase nhẹ hơn)' : ''
-      }`
-    );
-  }
-
-  const now = Date.now();
-  await saveSettings({ lastSupabaseSyncAt: now }, { silent: true });
-  return {
-    storiesCount: rows.length,
-    usersCount: (settings.users || []).length,
-    driveImagesUploaded: totalDriveUploads,
-    deletedCount,
-    syncedAt: now,
-    driveConnected: offloadToDrive,
-  };
+  return pushInFlightPromise;
 }
 
 export async function pullAllFromSupabase({ replaceStories = true } = {}) {

@@ -10,6 +10,7 @@ import {
   findDriveDatabaseFile,
   saveDatabaseToGoogleDrive,
   loadDatabaseFromGoogleDrive,
+  cleanupDuplicateDriveFiles,
 } from '../storage-sync.js';
 import {
   SUPABASE_SCHEMA_SQL,
@@ -195,6 +196,7 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
             <button type="button" id="saveStorageSettingsBtn" class="btn btn-secondary btn-sm">Lưu cấu hình Drive</button>
             <button type="button" id="pushDriveDbBtn" class="btn btn-primary btn-sm" ${!driveStatus.connected ? 'disabled title="Hãy kết nối Google Drive trước"' : ''}>⬆️ Lưu Database lên Drive ngay</button>
             <button type="button" id="pullDriveDbBtn" class="btn btn-sm" ${!driveStatus.connected ? 'disabled title="Hãy kết nối Google Drive trước"' : ''}>⬇️ Tải Database từ Drive về máy này</button>
+            <button type="button" id="cleanupDriveDupBtn" class="btn btn-sm" ${!driveStatus.connected ? 'disabled title="Hãy kết nối Google Drive trước"' : ''}>🧹 Dọn file trùng trên Drive</button>
           </div>
         </div>
       </div>
@@ -444,6 +446,29 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
     disconnectGoogleDrive();
     showToast('Đã ngắt kết nối Google Drive.', 'info');
     renderSettingsView(container, { onSettingsChanged });
+  });
+
+  container.querySelector('#cleanupDriveDupBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Đang dọn file trùng...';
+    try {
+      const res = await cleanupDuplicateDriveFiles();
+      if (res.trashedCount > 0) {
+        showToast(
+          `Đã chuyển ${res.trashedCount} file trùng lặp trên Google Drive vào Thùng rác (quét ${res.foldersScanned} thư mục), giữ nguyên toàn bộ ảnh đang dùng!`,
+          'success',
+          5500
+        );
+      } else {
+        showToast('Google Drive đã gọn gàng, không có file trùng lặp nào!', 'success');
+      }
+    } catch (err) {
+      showToast(`Lỗi dọn file trùng: ${err.message}`, 'error', 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🧹 Dọn file trùng trên Drive';
+    }
   });
 
   // Supabase DB handlers
