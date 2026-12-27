@@ -87,6 +87,12 @@ export async function saveStory(story) {
 
 export async function deleteStory(id) {
   const res = await txPromise('stories', 'readwrite', (s) => s.delete(id));
+  // Remember deletions so the cloud sync (Supabase) removes the row too, instead of re-downloading it later
+  try {
+    const pending = new Set(JSON.parse(localStorage.getItem('mv_pending_sb_deletes') || '[]'));
+    pending.add(id);
+    localStorage.setItem('mv_pending_sb_deletes', JSON.stringify(Array.from(pending)));
+  } catch {}
   emitDbMutated('story');
   return res;
 }

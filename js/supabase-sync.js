@@ -145,10 +145,45 @@ async function offloadStoryImagesToDrive(story) {
   return { story: clone, uploadedCount };
 }
 
+const SYNCED_IDS_KEY = 'mv_sb_synced_ids';
+const PENDING_DELETES_KEY = 'mv_pending_sb_deletes';
+
+function readIdSet(key) {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(key) || '[]'));
+  } catch {
+    return new Set();
+  }
+}
+function writeIdSet(key, set) {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(set)));
+  } catch {}
+}
+
+// Remove stories deleted locally from Supabase too (otherwise they come back on next pull)
+async function flushPendingDeletes(url, anonKey) {
+  const pending = readIdSet(PENDING_DELETES_KEY);
+  if (!pending.size) return 0;
+  const ids = Array.from(pending)
+    .map((id) => `"${String(id).replace(/"/g, '')}"`)
+    .join(',');
+  await sbFetch(url, anonKey, `mv_stories?id=in.(${encodeURIComponent(ids)})`, {
+    method: 'DELETE',
+    headers: { Prefer: 'return=minimal' },
+  });
+  const synced = readIdSet(SYNCED_IDS_KEY);
+  pending.forEach((id) => synced.delete(id));
+  writeIdSet(SYNCED_IDS_KEY, synced);
+  writeIdSet(PENDING_DELETES_KEY, new Set());
+  return pending.size;
+}
+
 export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
   const { url, anonKey, configured } = await getActiveSupabaseConfig();
   if (!configured) throw new Error('Chưa cấu hình Supabase URL & Anon Key.');
 
+  const deletedCount = await flushPendingDeletes(url, anonKey);
   const [stories, settings] = await Promise.all([getAllStories(), getSettings()]);
   let totalDriveUploads = 0;
 
@@ -165,13 +200,22 @@ export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
     });
   }
 
-  if (rows.length > 0) {
-    await sbFetch(url, anonKey, 'mv_stories', {
-      method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify(rows),
-    });
+  // Upload story-by-story so one heavy story (many base64 images) can't make the whole sync fail
+  const failed = [];
+  for (const row of rows) {
+    try {
+      await sbFetch(url, anonKey, 'mv_stories', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify([row]),
+      });
+    } catch (err) {
+      failed.push(`${row.data?.title || row.id}: ${err.message}`);
+    }
   }
+  const synced = readIdSet(SYNCED_IDS_KEY);
+  rows.forEach((r) => synced.add(r.id));
+  writeIdSet(SYNCED_IDS_KEY, synced);
 
   // Push shared global settings (strip secret AI keys & local-only user session!)
   const sharedSettings = {
@@ -201,9 +245,23 @@ export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
     ]),
   });
 
+  if (failed.length) {
+    throw new Error(
+      `Đã đồng bộ ${rows.length - failed.length}/${rows.length} truyện. Lỗi: ${failed.join(' | ').slice(0, 300)}${
+        !offloadToDrive ? ' (Gợi ý: kết nối Google Drive để đẩy ảnh nặng sang Drive, giúp dữ liệu gửi lên Supabase nhẹ hơn)' : ''
+      }`
+    );
+  }
+
   const now = Date.now();
   await saveSettings({ lastSupabaseSyncAt: now }, { silent: true });
-  return { storiesCount: rows.length, driveImagesUploaded: totalDriveUploads, syncedAt: now };
+  return {
+    storiesCount: rows.length,
+    driveImagesUploaded: totalDriveUploads,
+    deletedCount,
+    syncedAt: now,
+    driveConnected: offloadToDrive,
+  };
 }
 
 export async function pullAllFromSupabase({ replaceStories = true } = {}) {
@@ -234,13 +292,45 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
     return st;
   };
 
-  const stories = Array.isArray(storyRows)
+  const remoteStories = Array.isArray(storyRows)
     ? storyRows.map((r) => r.data).filter((s) => s && s.id).map(normalizeDriveUrlsInStory)
     : [];
+
+  // Smart merge (instead of blindly overwriting local data):
+  // - same story on both sides -> keep the most recently updated copy
+  // - only local & never synced before -> new unsynced story, keep it (and push later)
+  // - only local & synced before -> deleted on another device, drop it
+  // - deleted locally but not yet flushed -> don't resurrect it
+  const pendingDeletes = readIdSet(PENDING_DELETES_KEY);
+  const syncedIds = readIdSet(SYNCED_IDS_KEY);
+  const localStories = await getAllStories();
+  const localMap = new Map(localStories.map((s) => [s.id, s]));
+  const remoteIds = new Set(remoteStories.map((s) => s.id));
+  let localNewer = false;
+  const stories = [];
+  for (const rs of remoteStories) {
+    if (pendingDeletes.has(rs.id)) continue;
+    const ls = localMap.get(rs.id);
+    if (ls && (ls.updatedAt || 0) > (rs.updatedAt || 0)) {
+      stories.push(ls);
+      localNewer = true;
+    } else {
+      stories.push(rs);
+    }
+  }
+  for (const ls of localStories) {
+    if (remoteIds.has(ls.id)) continue;
+    if (!syncedIds.has(ls.id) || remoteStories.length === 0) {
+      stories.push(ls);
+      localNewer = true;
+    }
+  }
+  remoteStories.forEach((s) => syncedIds.add(s.id));
+  writeIdSet(SYNCED_IDS_KEY, syncedIds);
   const remoteSettings = Array.isArray(settingRows) && settingRows[0]?.value ? settingRows[0].value : null;
 
-  if (stories.length === 0 && !remoteSettings) {
-    return { ok: true, empty: true, storiesCount: 0 };
+  if (remoteStories.length === 0 && !remoteSettings) {
+    return { ok: true, empty: true, storiesCount: 0, localNewer: localStories.length > 0 };
   }
 
   const currentLocal = await getSettings();
@@ -264,7 +354,7 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
   );
 
   await saveSettings({ lastSupabaseSyncAt: Date.now() }, { silent: true });
-  return { ok: true, empty: false, storiesCount: stories.length };
+  return { ok: true, empty: false, storiesCount: stories.length, localNewer };
 }
 
 let sbTimer = null;
@@ -283,7 +373,11 @@ export function initAutoSupabaseSync() {
         if (!cfg.configured || s.autoSyncSupabase === false) return;
         await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
       } catch (err) {
-        console.warn('Auto Supabase sync skipped:', err.message);
+        console.warn('Auto Supabase sync failed:', err.message);
+        try {
+          const { showToast } = await import('./jobs.js');
+          showToast(`Tự động đồng bộ Supabase thất bại: ${err.message}`, 'error', 6500);
+        } catch {}
       }
     }, 1800);
   });

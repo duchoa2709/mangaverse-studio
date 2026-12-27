@@ -2118,7 +2118,8 @@ html[data-theme="light"] .pw-toggle-btn:hover {
    RESPONSIVE DESIGN — PC, TABLET & MOBILE PHONES
    ============================================================ */
 html, body {
-  overflow-x: hidden;
+  /* `clip` (not `hidden`) so position: sticky on the topbar & left admin menu keeps working while scrolling */
+  overflow-x: clip;
 }
 
 @media (max-width: 1120px) {

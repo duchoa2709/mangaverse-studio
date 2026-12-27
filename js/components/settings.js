@@ -476,7 +476,7 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
   container.querySelector('#saveSbBtn')?.addEventListener('click', async () => {
     await saveSettings(
       {
-        supabaseUrl: container.querySelector('#sbUrlInput').value.trim().replace(/\/+$/, ''),
+        supabaseUrl: container.querySelector('#sbUrlInput').value.trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, ''),
         supabaseAnonKey: container.querySelector('#sbKeyInput').value.trim(),
         autoSyncSupabase: container.querySelector('#autoSyncSbCheck').checked,
       },
@@ -495,9 +495,11 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
       showToast(
         `Đã đồng bộ ${res.storiesCount} truyện lên Supabase${
           res.driveImagesUploaded > 0 ? ` (tự đẩy ${res.driveImagesUploaded} ảnh sang Google Drive)` : ''
-        }!`,
+        }${res.deletedCount > 0 ? `, xóa ${res.deletedCount} truyện đã bị xóa` : ''}!${
+          res.driveConnected ? '' : ' Lưu ý: Google Drive chưa kết nối nên ảnh được lưu thẳng trong Supabase (tốn dung lượng 500MB).'
+        }`,
         'success',
-        4500
+        6000
       );
       renderSettingsView(container, { onSettingsChanged });
     } catch (err) {
