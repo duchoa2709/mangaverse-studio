@@ -361,13 +361,186 @@ button, input, select, textarea {
   to { transform: rotate(360deg); }
 }
 
+/* App Body: Left Tree Sidebar + Main View */
+.app-body {
+  flex: 1;
+  display: flex;
+  min-height: calc(100vh - 58px);
+  position: relative;
+}
+.app-body.no-sidebar .app-sidebar {
+  display: none;
+}
+
+.mobile-menu-btn {
+  display: none;
+}
+
+.sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 7, 12, 0.6);
+  z-index: 48;
+}
+
+.app-sidebar {
+  width: 256px;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+  border-right: 1px solid var(--border);
+  padding: 14px 10px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: sticky;
+  top: 58px;
+  height: calc(100vh - 58px);
+  overflow-y: auto;
+}
+
+.side-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.side-group + .side-group {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.side-parent-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.side-parent-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+html[data-theme="light"] .side-parent-btn:hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+.side-parent-btn .chev {
+  font-size: 11px;
+  color: var(--text-dim);
+  transition: transform 0.15s ease;
+}
+.side-group.collapsed .side-parent-btn .chev {
+  transform: rotate(-90deg);
+}
+.side-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 8px;
+  margin-top: 2px;
+}
+.side-group.collapsed .side-children {
+  display: none;
+}
+.side-sublabel {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 8px 10px 3px;
+}
+.side-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.side-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.side-item.active {
+  background: var(--accent-soft);
+  border-color: rgba(124, 92, 255, 0.35);
+  color: #fff;
+}
+html[data-theme="light"] .side-item.active {
+  color: var(--accent);
+}
+.side-item.indent-2 {
+  padding-left: 20px;
+  font-size: 12.5px;
+}
+.side-item .side-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+}
+.side-item.active .side-badge {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* Topbar Minimal User Chip (Avatar + Name + Role + Logout) */
+.topbar-user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 99px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+.topbar-user-chip:hover {
+  border-color: var(--accent);
+}
+.topbar-user-meta {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  line-height: 1.15;
+}
+.topbar-user-meta strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.topbar-user-meta span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--secondary);
+}
+
 /* Main View */
 .main-view {
   flex: 1;
+  min-width: 0;
   width: 100%;
-  max-width: 1480px;
+  max-width: 1380px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 22px 24px;
 }
 
 .main-view.full-bleed {
@@ -1935,6 +2108,23 @@ html, body {
 }
 
 @media (max-width: 860px) {
+  .mobile-menu-btn {
+    display: inline-grid;
+  }
+  .app-sidebar {
+    position: fixed;
+    top: 58px;
+    left: 0;
+    bottom: 0;
+    height: calc(100vh - 58px);
+    z-index: 50;
+    transform: translateX(-105%);
+    transition: transform 0.2s ease;
+    box-shadow: var(--shadow);
+  }
+  .app-sidebar.open {
+    transform: translateX(0);
+  }
   .main-view {
     padding: 16px 14px;
   }

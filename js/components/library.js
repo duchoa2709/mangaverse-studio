@@ -166,7 +166,8 @@ export function fileToDataUrl(file) {
   });
 }
 
-export async function renderLibraryView(container, { onOpenStory, onOpenDetail, onRequestLogin, openCreateModalType = null }) {
+export async function renderLibraryView(container, { onOpenStory, onOpenDetail, onRequestLogin, initialTypeFilter = null, openCreateModalType = null }) {
+  if (initialTypeFilter) filterState.type = initialTypeFilter;
   const [rawStories, settings, currentUser] = await Promise.all([
     getAllStories(),
     getSettings(),

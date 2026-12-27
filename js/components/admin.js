@@ -194,25 +194,16 @@ export async function renderAdminView(
 
   container.innerHTML = `
     <div style="max-width:960px;margin:0 auto" class="col-gap">
+      <!-- Admin Section Header (Navigation moved cleanly into Left Tree Sidebar) -->
       <div class="row-between">
         <div>
-          <h1 style="margin:0 0 4px;font-size:22px">Trang Quản Trị Hệ Thống (Admin)</h1>
-          <p class="muted" style="margin:0">Thêm truyện mới, quản lý thương hiệu, thể loại, xuất bản, cài đặt AI/Drive và phân quyền tài khoản.</p>
+          <h1 style="margin:0 0 4px;font-size:21px">Quản Trị Hệ Thống</h1>
+          <p class="muted-xs" style="margin:0">Chọn từng mục con trong menu Quản trị bên trái để cấu hình nhanh.</p>
         </div>
         <div class="row-gap-sm">
           <button id="adminNewMangaBtn" class="btn btn-primary btn-sm">+ Thêm Manga</button>
           <button id="adminNewNovelBtn" class="btn btn-secondary btn-sm">+ Thêm Light Novel</button>
         </div>
-      </div>
-
-      <!-- Admin Section Tabs -->
-      <div class="seg-tabs" style="align-self:flex-start;flex-wrap:wrap">
-        <button class="seg-tab ${activeAdminTab === 'branding' ? 'active' : ''}" data-admtab="branding">🎨 Thương hiệu</button>
-        <button class="seg-tab ${activeAdminTab === 'genres' ? 'active' : ''}" data-admtab="genres">🏷️ Thể loại (${allGenres.length})</button>
-        <button class="seg-tab ${activeAdminTab === 'content' ? 'active' : ''}" data-admtab="content">📚 Truyện, 18+ & Báo lỗi${reports.length ? ` (${reports.length})` : ''}</button>
-        <button class="seg-tab ${activeAdminTab === 'users' ? 'active' : ''}" data-admtab="users">👥 Tài khoản & Phân quyền (${(settings.users || []).length})</button>
-        <button class="seg-tab ${activeAdminTab === 'ai' ? 'active' : ''}" data-admtab="ai">🤖 Cài đặt AI & Drive</button>
-        <button class="seg-tab ${activeAdminTab === 'gmail' ? 'active' : ''}" data-admtab="gmail">✉️ Cấu hình Gmail</button>
       </div>
 
       <!-- Section 1: Site Branding (Logo & Name) -->

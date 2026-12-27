@@ -16,9 +16,13 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Top Navigation Bar -->
+    <!-- Top Navigation Bar (Minimal: Brand + User Avatar/Role/Logout) -->
     <header class="topbar">
       <div class="topbar-left">
+        <button id="mobileMenuBtn" class="btn-icon mobile-menu-btn" title="Mở menu" aria-label="Mở menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+
         <button id="brandBtn" class="brand" title="Về Thư viện">
           <span class="brand-icon" id="brandLogoSlot">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -32,30 +36,10 @@
             <small id="brandSubText">Studio</small>
           </span>
         </button>
-
-        <nav class="nav-tabs" id="mainNav">
-          <button class="nav-tab active" data-route="library">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            Thư viện
-          </button>
-          <button id="accountNavTab" class="nav-tab hidden" data-route="account">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-            Tài khoản
-          </button>
-          <button id="adminNavTab" class="nav-tab hidden" data-route="admin">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            Quản trị
-          </button>
-        </nav>
       </div>
 
       <div class="topbar-right">
-        <div id="aiProviderBadge" class="provider-badge" title="Nhà cung cấp AI đang chọn">
-          <span class="dot"></span>
-          <span class="label">Chế độ Demo</span>
-        </div>
-
-        <button id="jobCenterBtn" class="job-pill" title="Tiến trình dịch truyện">
+        <button id="jobCenterBtn" class="job-pill hidden" title="Tiến trình dịch truyện">
           <span class="job-spinner hidden" id="jobHeaderSpinner"></span>
           <svg id="jobHeaderIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
           <span id="jobPillText">Tiến trình dịch</span>
@@ -71,8 +55,12 @@
       </div>
     </header>
 
-    <!-- Main Dynamic View Container -->
-    <main id="mainView" class="main-view"></main>
+    <!-- App Body: Left Tree Sidebar + Main Content -->
+    <div id="appBody" class="app-body">
+      <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+      <aside id="appSidebar" class="app-sidebar" aria-label="Menu chính"></aside>
+      <main id="mainView" class="main-view"></main>
+    </div>
 
     <!-- Translation Progress Drawer -->
     <aside id="jobDrawer" class="job-drawer hidden">

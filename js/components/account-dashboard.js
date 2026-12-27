@@ -114,18 +114,6 @@ export async function renderAccountDashboard(
           <button id="dashLogoutBtn" class="btn btn-danger btn-sm">Đăng xuất</button>
         </div>
 
-        <!-- Account Dashboard Tabs -->
-        <div class="seg-tabs" style="align-self:flex-start;flex-wrap:wrap">
-          <button class="seg-tab ${activeTab === 'profile' ? 'active' : ''}" data-atab="profile">👤 Hồ sơ & Mật khẩu</button>
-          <button class="seg-tab ${activeTab === 'history' ? 'active' : ''}" data-atab="history">📖 Lịch sử đọc (${readingHistory.length})</button>
-          <button class="seg-tab ${activeTab === 'activity' ? 'active' : ''}" data-atab="activity">🔔 Thông báo & Bình luận${unreadNotis > 0 ? ` (${unreadNotis})` : ''}</button>
-          ${
-            canEdit
-              ? `<button class="seg-tab ${activeTab === 'editor' ? 'active' : ''}" data-atab="editor">✏️ Bảng Biên Tập (${rawStories.length})</button>`
-              : ''
-          }
-        </div>
-
         <div id="accountTabBody"></div>
       </div>
     `;

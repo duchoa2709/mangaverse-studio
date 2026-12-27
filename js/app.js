@@ -10,7 +10,7 @@ import {
 } from './db.js';
 import { seedDemoDataIfEmpty, seedExtraDemoStories } from './demo-data.js';
 import { subscribeJobs, clearFinishedJobs, cancelJob, showToast } from './jobs.js';
-import { renderLibraryView } from './components/library.js';
+import { renderLibraryView, openCreateStoryModal } from './components/library.js';
 import { renderStoryDetailView } from './components/story-detail.js';
 import { renderMangaStudio } from './components/manga-studio.js';
 import { renderNovelReader } from './components/novel-reader.js';
@@ -21,6 +21,10 @@ import { initAutoDriveDbSync } from './storage-sync.js';
 import { pullAllFromSupabase, initAutoSupabaseSync, getActiveSupabaseConfig } from './supabase-sync.js';
 
 const mainView = document.getElementById('mainView');
+const appBody = document.getElementById('appBody');
+const appSidebar = document.getElementById('appSidebar');
+const sidebarBackdrop = document.getElementById('sidebarBackdrop');
+const mobileMenuBtn = document.getElementById('mobileMenuBtn');
 const jobDrawer = document.getElementById('jobDrawer');
 const jobDrawerList = document.getElementById('jobDrawerList');
 const jobCenterBtn = document.getElementById('jobCenterBtn');
@@ -28,7 +32,6 @@ const jobPillText = document.getElementById('jobPillText');
 const jobCountBadge = document.getElementById('jobCountBadge');
 const jobHeaderSpinner = document.getElementById('jobHeaderSpinner');
 const jobHeaderIcon = document.getElementById('jobHeaderIcon');
-const providerBadge = document.getElementById('aiProviderBadge');
 const authUserBox = document.getElementById('authUserBox');
 const brandLogoSlot = document.getElementById('brandLogoSlot');
 const brandTitleText = document.getElementById('brandTitleText');
@@ -36,6 +39,30 @@ const brandSubText = document.getElementById('brandSubText');
 const themeToggleBtn = document.getElementById('themeToggleBtn');
 const themeIconSun = document.getElementById('themeIconSun');
 const themeIconMoon = document.getElementById('themeIconMoon');
+
+const collapsedGroups = new Set();
+
+function getInitials(name = 'U') {
+  return (name || 'U')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('') || 'U';
+}
+
+function closeMobileSidebar() {
+  appSidebar?.classList.remove('open');
+  sidebarBackdrop?.classList.add('hidden');
+}
+
+function toggleMobileSidebar() {
+  const isOpen = appSidebar?.classList.toggle('open');
+  sidebarBackdrop?.classList.toggle('hidden', !isOpen);
+}
+
+mobileMenuBtn?.addEventListener('click', toggleMobileSidebar);
+sidebarBackdrop?.addEventListener('click', closeMobileSidebar);
 
 function applyUiTheme(theme = 'dark') {
   const mode = theme === 'light' ? 'light' : 'dark';
@@ -73,18 +100,135 @@ async function applyBranding(settingsObj = null) {
   document.title = `${siteName}${siteSubtitle ? ' ' + siteSubtitle : ''} — Dịch & Redraw Manga / Truyện Chữ AI`;
 }
 
+async function renderLeftSidebar() {
+  if (!appSidebar) return;
+  const [user, settings] = await Promise.all([getCurrentUser(), getSettings()]);
+  const isAdmin = Boolean(user && user.role === 'admin');
+  const canEdit = canEditAndTranslate(user);
+  const reportsCount = (settings.reports || []).length;
+  const unreadNotis = (settings.notifications || []).filter(
+    (n) => !n.read && (!n.targetUserId || n.targetUserId === user?.id)
+  ).length;
+
+  const isKeyActive = (key) => {
+    const r = currentRoute.name;
+    const p = currentRoute.payload || {};
+    if (key === 'lib-all') return r === 'library' && (!p.typeFilter || p.typeFilter === 'all');
+    if (key === 'lib-manga') return r === 'library' && p.typeFilter === 'manga';
+    if (key === 'lib-novel') return r === 'library' && p.typeFilter === 'novel';
+    if (key.startsWith('acc-')) return r === 'account' && (p.tab || 'profile') === key.slice(4);
+    if (key.startsWith('adm-')) return r === 'admin' && (p.tab || 'branding') === key.slice(4);
+    return false;
+  };
+
+  appSidebar.innerHTML = `
+    <!-- Parent 1: Khám phá & Đọc truyện -->
+    <div class="side-group ${collapsedGroups.has('read') ? 'collapsed' : ''}" data-sgroup="read">
+      <button type="button" class="side-parent-btn" data-toggle-sgroup="read">
+        <span>📚 Đọc truyện</span>
+        <span class="chev">▾</span>
+      </button>
+      <div class="side-children">
+        <button type="button" class="side-item ${isKeyActive('lib-all') ? 'active' : ''}" data-snav="lib-all"><span>🏠 Thư viện tổng hợp</span></button>
+        <button type="button" class="side-item ${isKeyActive('lib-manga') ? 'active' : ''}" data-snav="lib-manga"><span>📖 Manga / Truyện tranh</span></button>
+        <button type="button" class="side-item ${isKeyActive('lib-novel') ? 'active' : ''}" data-snav="lib-novel"><span>📜 Light Novel / Truyện chữ</span></button>
+      </div>
+    </div>
+
+    ${
+      user
+        ? `
+      <!-- Parent 2: Tài khoản cá nhân -->
+      <div class="side-group ${collapsedGroups.has('account') ? 'collapsed' : ''}" data-sgroup="account">
+        <button type="button" class="side-parent-btn" data-toggle-sgroup="account">
+          <span>👤 Tài khoản cá nhân</span>
+          <span class="chev">▾</span>
+        </button>
+        <div class="side-children">
+          <button type="button" class="side-item ${isKeyActive('acc-profile') ? 'active' : ''}" data-snav="acc-profile"><span>🪪 Hồ sơ & Mật khẩu</span></button>
+          <button type="button" class="side-item ${isKeyActive('acc-history') ? 'active' : ''}" data-snav="acc-history"><span>🕒 Lịch sử đọc</span></button>
+          <button type="button" class="side-item ${isKeyActive('acc-activity') ? 'active' : ''}" data-snav="acc-activity">
+            <span>🔔 Thông báo & Bình luận</span>
+            ${unreadNotis > 0 ? `<span class="side-badge">${unreadNotis}</span>` : ''}
+          </button>
+          ${
+            canEdit
+              ? `<button type="button" class="side-item ${isKeyActive('acc-editor') ? 'active' : ''}" data-snav="acc-editor"><span>✏️ Bảng Biên Tập</span></button>`
+              : ''
+          }
+        </div>
+      </div>
+    `
+        : ''
+    }
+
+    ${
+      isAdmin
+        ? `
+      <!-- Parent 3: Quản trị hệ thống (Admin duy nhất) -->
+      <div class="side-group ${collapsedGroups.has('admin') ? 'collapsed' : ''}" data-sgroup="admin">
+        <button type="button" class="side-parent-btn" data-toggle-sgroup="admin">
+          <span>🛡️ Quản trị hệ thống</span>
+          <span class="chev">▾</span>
+        </button>
+        <div class="side-children">
+          <div class="side-sublabel">Nội dung & Xuất bản</div>
+          <button type="button" class="side-item indent-2" data-snav="act-new-manga"><span>➕ Thêm Manga mới</span></button>
+          <button type="button" class="side-item indent-2" data-snav="act-new-novel"><span>➕ Thêm Light Novel mới</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-content') ? 'active' : ''}" data-snav="adm-content">
+            <span>📚 Truyện, 18+ & Báo lỗi</span>
+            ${reportsCount > 0 ? `<span class="side-badge">${reportsCount}</span>` : ''}
+          </button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-genres') ? 'active' : ''}" data-snav="adm-genres"><span>🏷️ Quản lý Thể loại</span></button>
+
+          <div class="side-sublabel">Hệ thống & Kết nối</div>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-branding') ? 'active' : ''}" data-snav="adm-branding"><span>🎨 Thương hiệu & Logo</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-users') ? 'active' : ''}" data-snav="adm-users"><span>👥 Tài khoản & Phân quyền</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-ai') ? 'active' : ''}" data-snav="adm-ai"><span>🤖 Cài đặt AI, Drive & DB</span></button>
+          <button type="button" class="side-item indent-2 ${isKeyActive('adm-gmail') ? 'active' : ''}" data-snav="adm-gmail"><span>✉️ Cấu hình Gmail (OTP)</span></button>
+        </div>
+      </div>
+    `
+        : ''
+    }
+  `;
+
+  appSidebar.querySelectorAll('[data-toggle-sgroup]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const g = btn.getAttribute('data-toggle-sgroup');
+      if (collapsedGroups.has(g)) collapsedGroups.delete(g);
+      else collapsedGroups.add(g);
+      btn.closest('.side-group')?.classList.toggle('collapsed');
+    });
+  });
+
+  appSidebar.querySelectorAll('[data-snav]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const key = btn.getAttribute('data-snav');
+      closeMobileSidebar();
+      if (key === 'lib-all') return navigateTo('library', { typeFilter: 'all' });
+      if (key === 'lib-manga') return navigateTo('library', { typeFilter: 'manga' });
+      if (key === 'lib-novel') return navigateTo('library', { typeFilter: 'novel' });
+      if (key.startsWith('acc-')) return navigateTo('account', { tab: key.slice(4) });
+      if (key.startsWith('adm-')) return navigateTo('admin', { tab: key.slice(4) });
+      if (key === 'act-new-manga' || key === 'act-new-novel') {
+        const s = await getSettings();
+        const allTags = Array.from(new Set([...(s.genreTags || []), ...(s.adultTags || [])]));
+        openCreateStoryModal(key === 'act-new-manga' ? 'manga' : 'novel', {
+          allTags,
+          onCreated: (story) => openStoryDetailById(story.id),
+        });
+      }
+    });
+  });
+}
+
 async function refreshAuthHeader() {
   if (!authUserBox) return;
   const user = await getCurrentUser();
   const isAdmin = Boolean(user && user.role === 'admin');
   const canEdit = canEditAndTranslate(user);
 
-  const adminTab = document.getElementById('adminNavTab');
-  const accountTab = document.getElementById('accountNavTab');
-
-  if (adminTab) adminTab.classList.toggle('hidden', !isAdmin);
-  if (accountTab) accountTab.classList.toggle('hidden', !user);
-  if (providerBadge) providerBadge.classList.toggle('hidden', !isAdmin);
   if (jobCenterBtn) jobCenterBtn.classList.toggle('hidden', !canEdit);
   if (!canEdit && jobDrawer) jobDrawer.classList.add('hidden');
 
@@ -92,7 +236,7 @@ async function refreshAuthHeader() {
     await saveSettings({ currentUserId: null });
     showToast('Đã đăng xuất.', 'info');
     await refreshAuthHeader();
-    await navigateTo('library');
+    await navigateTo('library', { typeFilter: 'all' });
   };
 
   if (!user) {
@@ -107,44 +251,33 @@ async function refreshAuthHeader() {
       });
     });
   } else {
+    const roleLabel = isAdmin ? 'Admin' : canEdit ? 'Biên tập viên' : 'Thành viên';
     authUserBox.innerHTML = `
-      <button id="topbarProfileBtn" class="provider-badge live" title="Đổi tên hiển thị, Gmail & mật khẩu">
-        <span class="dot"></span>
-        <span>${user.displayName || user.username}</span>
+      <button id="topbarProfileBtn" class="topbar-user-chip" title="Mở trang Tài khoản cá nhân">
+        <span class="comment-avatar sm">${getInitials(user.displayName || user.username)}</span>
+        <span class="topbar-user-meta">
+          <strong>${user.displayName || user.username}</strong>
+          <span>${roleLabel}</span>
+        </span>
       </button>
       <button id="topbarLogoutBtn" class="btn btn-ghost btn-xs" title="Đăng xuất">Đăng xuất</button>
     `;
     authUserBox.querySelector('#topbarProfileBtn')?.addEventListener('click', () => {
-      navigateTo('account');
+      navigateTo('account', { tab: 'profile' });
     });
     authUserBox.querySelector('#topbarLogoutBtn')?.addEventListener('click', doLogout);
   }
+
+  await renderLeftSidebar();
 }
 
-function setActiveNav(route) {
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.route === route);
-  });
-}
-
-async function refreshProviderBadge(settingsObj = null) {
-  const s = settingsObj || (await getSettings());
-  const label = providerBadge.querySelector('.label');
-  if (s.provider === 'gemini') {
-    providerBadge.classList.add('live');
-    label.textContent = `Gemini (${s.geminiModel})`;
-  } else if (s.provider === 'openai') {
-    providerBadge.classList.add('live');
-    label.textContent = `OpenAI (${s.openaiModel})`;
-  } else {
-    providerBadge.classList.remove('live');
-    label.textContent = 'Chế độ Demo';
-  }
-}
+async function refreshProviderBadge() {}
 
 async function navigateTo(route, payload = null) {
   currentRoute = { name: route, payload };
   mainView.classList.remove('full-bleed');
+  appBody?.classList.toggle('no-sidebar', route === 'story');
+  closeMobileSidebar();
 
   const requestLogin = (reason = '') => {
     openAuthModal({
@@ -158,17 +291,16 @@ async function navigateTo(route, payload = null) {
   };
 
   if (route === 'library') {
-    setActiveNav('library');
     await renderLibraryView(mainView, {
       onOpenStory: openStoryById,
       onOpenDetail: openStoryDetailById,
       onRequestLogin: requestLogin,
+      initialTypeFilter: payload?.typeFilter || null,
       openCreateModalType: payload?.createType || null,
     });
   } else if (route === 'quick-translate') {
     const user = await getCurrentUser();
     if (!canEditAndTranslate(user)) return navigateTo('library');
-    setActiveNav('library');
     await renderLibraryView(mainView, {
       onOpenStory: openStoryById,
       onOpenDetail: openStoryDetailById,
@@ -176,7 +308,6 @@ async function navigateTo(route, payload = null) {
       openCreateModalType: 'manga',
     });
   } else if (route === 'story-detail' && payload?.id) {
-    setActiveNav('');
     const [story, settings, user] = await Promise.all([
       getStory(payload.id),
       getSettings(),
@@ -193,8 +324,8 @@ async function navigateTo(route, payload = null) {
   } else if (route === 'settings') {
     return navigateTo('admin', { tab: 'ai' });
   } else if (route === 'account') {
-    setActiveNav('account');
     await renderAccountDashboard(mainView, {
+      initialTab: payload?.tab || 'profile',
       onProfileUpdated: () => refreshAuthHeader(),
       onOpenDetail: openStoryDetailById,
       onReadChapter: (sid, chIdx) => openStoryById(sid, chIdx, 'read'),
@@ -203,20 +334,18 @@ async function navigateTo(route, payload = null) {
         await saveSettings({ currentUserId: null });
         showToast('Đã đăng xuất.', 'info');
         await refreshAuthHeader();
-        await navigateTo('library');
+        await navigateTo('library', { typeFilter: 'all' });
       },
     });
   } else if (route === 'admin') {
-    setActiveNav('admin');
     await renderAdminView(mainView, {
-      initialTab: payload?.tab || null,
+      initialTab: payload?.tab || 'branding',
       onBrandingChanged: (next) => applyBranding(next),
       onAuthChanged: () => refreshAuthHeader(),
       onSettingsChanged: (next) => refreshProviderBadge(next),
       onOpenDetail: openStoryDetailById,
     });
   } else if (route === 'story' && payload?.id) {
-    setActiveNav('');
     const [story, settings, user] = await Promise.all([
       getStory(payload.id),
       getSettings(),
@@ -247,6 +376,7 @@ async function navigateTo(route, payload = null) {
       });
     }
   }
+  await renderLeftSidebar();
 }
 
 async function openStoryById(id, chapterIndex = null, mode = 'read') {
@@ -322,11 +452,7 @@ function renderJobDrawer(jobs) {
 }
 
 // Wire topbar controls
-document.getElementById('brandBtn')?.addEventListener('click', () => navigateTo('library'));
-document.querySelectorAll('.nav-tab').forEach((btn) => {
-  btn.addEventListener('click', () => navigateTo(btn.dataset.route));
-});
-providerBadge?.addEventListener('click', () => navigateTo('admin', { tab: 'ai' }));
+document.getElementById('brandBtn')?.addEventListener('click', () => navigateTo('library', { typeFilter: 'all' }));
 
 jobCenterBtn?.addEventListener('click', () => jobDrawer.classList.toggle('hidden'));
 document.getElementById('closeJobDrawerBtn')?.addEventListener('click', () => jobDrawer.classList.add('hidden'));
