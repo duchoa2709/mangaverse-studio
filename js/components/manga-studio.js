@@ -15,6 +15,7 @@ import {
   getDriveSessionStatus,
   checkImageLoadable,
 } from '../storage-sync.js';
+import { getActiveSupabaseConfig, pushAllToSupabase } from '../supabase-sync.js';
 
 function esc(s = '') {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -1120,7 +1121,16 @@ export async function renderMangaStudio(container, storyId, { initialChapterInde
       const settings = await getSettings();
       const mode = settings.storageMode || 'local';
 
-      if (mode === 'drive') {
+      const sbCfg = await getActiveSupabaseConfig();
+      if (sbCfg.configured) {
+        const res = await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
+        showToast(
+          `Đã lưu hoàn thành & đồng bộ lên Supabase${
+            res.driveImagesUploaded > 0 ? ` (+ ${res.driveImagesUploaded} ảnh lên Google Drive)` : ''
+          }!`,
+          'success'
+        );
+      } else if (mode === 'drive') {
         if (!getDriveSessionStatus().connected) {
           showToast(
             'Đã lưu dữ liệu! Để đồng bộ tự động lên Google Drive, hãy vào Quản trị → 🤖 Cài đặt AI & Drive để kết nối Google Drive.',

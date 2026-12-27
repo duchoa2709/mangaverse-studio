@@ -11,9 +11,16 @@ import {
   saveDatabaseToGoogleDrive,
   loadDatabaseFromGoogleDrive,
 } from '../storage-sync.js';
+import {
+  SUPABASE_SCHEMA_SQL,
+  getActiveSupabaseConfig,
+  testSupabaseConnection,
+  pushAllToSupabase,
+  pullAllFromSupabase,
+} from '../supabase-sync.js';
 
 export async function renderSettingsView(container, { onSettingsChanged }) {
-  const settings = await getSettings();
+  const [settings, sbConfig] = await Promise.all([getSettings(), getActiveSupabaseConfig()]);
   const driveStatus = getDriveSessionStatus();
 
   container.innerHTML = `
@@ -193,7 +200,53 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
       </div>
 
       <div class="panel col-gap">
-        <h3 style="margin:0">3. Sao lưu & Khôi phục Thư viện cục bộ</h3>
+        <div class="row-between">
+          <div>
+            <h3 style="margin:0">3. 🟢 Supabase Database (Kết hợp lưu ảnh trên Google Drive)</h3>
+            <p class="muted-xs">Lưu tài khoản, phân quyền 18+, bình luận, truyện chữ & mục lục tập/chương trên Supabase (500MB miễn phí); ảnh Manga & ảnh bìa tự động đẩy sang Google Drive (15GB miễn phí).</p>
+          </div>
+          <span class="status-pill ${sbConfig.configured ? 'done' : 'pending'}">
+            ${sbConfig.configured ? 'Đã cấu hình' : 'Chưa kết nối'}
+          </span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div class="field">
+            <label>Supabase Project URL</label>
+            <input id="sbUrlInput" class="input" value="${settings.supabaseUrl || sbConfig.url || ''}" placeholder="https://xxxxxxxx.supabase.co" />
+          </div>
+          <div class="field">
+            <label>Supabase Anon Key (Public)</label>
+            <input id="sbKeyInput" type="password" class="input" value="${settings.supabaseAnonKey || sbConfig.anonKey || ''}" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..." />
+          </div>
+        </div>
+
+        <label class="row-gap" style="cursor:pointer;font-size:13px">
+          <input id="autoSyncSbCheck" type="checkbox" ${settings.autoSyncSupabase !== false ? 'checked' : ''} />
+          <span>Tự động đồng bộ 2 chiều với Supabase (và tự đẩy ảnh nặng sang Google Drive khi đã kết nối Drive)</span>
+        </label>
+
+        ${
+          settings.lastSupabaseSyncAt
+            ? `<div class="muted-xs">Đồng bộ Supabase gần nhất: ${new Date(settings.lastSupabaseSyncAt).toLocaleString('vi-VN')}</div>`
+            : ''
+        }
+
+        <div class="row-gap">
+          <button type="button" id="copySbSqlBtn" class="btn btn-xs">📋 Copy mã SQL tạo bảng</button>
+          <button type="button" id="testSbBtn" class="btn btn-secondary btn-sm">Kiểm tra kết nối</button>
+          <button type="button" id="saveSbBtn" class="btn btn-primary btn-sm">Lưu cấu hình Supabase</button>
+          <button type="button" id="pushSbBtn" class="btn btn-sm" ${!sbConfig.configured ? 'disabled' : ''}>⬆️ Đẩy dữ liệu lên Supabase</button>
+          <button type="button" id="pullSbBtn" class="btn btn-sm" ${!sbConfig.configured ? 'disabled' : ''}>⬇️ Tải từ Supabase về</button>
+        </div>
+
+        <div class="muted-xs">
+          Bước tạo bảng: Mở <strong>Supabase Dashboard → SQL Editor → New Query</strong>, dán mã từ nút <strong>📋 Copy mã SQL tạo bảng</strong> (hoặc file <code>supabase-schema.sql</code>) rồi bấm <strong>Run</strong>.
+        </div>
+      </div>
+
+      <div class="panel col-gap">
+        <h3 style="margin:0">4. Sao lưu & Khôi phục Thư viện cục bộ</h3>
         <p class="muted-xs">Toàn bộ truyện, ảnh manga, bản dịch, tiến độ đọc và bộ nhớ cốt truyện được lưu an toàn trong trình duyệt (IndexedDB). Bạn có thể xuất file JSON để chuyển sang máy khác.</p>
         <div class="row-gap">
           <button id="exportBackupBtn" class="btn btn-secondary">Xuất file sao lưu (.json)</button>
@@ -391,6 +444,87 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
     disconnectGoogleDrive();
     showToast('Đã ngắt kết nối Google Drive.', 'info');
     renderSettingsView(container, { onSettingsChanged });
+  });
+
+  // Supabase DB handlers
+  container.querySelector('#copySbSqlBtn')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_SCHEMA_SQL);
+      showToast('Đã copy mã SQL! Hãy dán vào Supabase SQL Editor và bấm Run.', 'success', 4500);
+    } catch {
+      showToast('Bạn có thể mở file supabase-schema.sql trong thư mục dự án để copy.', 'info');
+    }
+  });
+
+  container.querySelector('#testSbBtn')?.addEventListener('click', async (e) => {
+    const url = container.querySelector('#sbUrlInput').value.trim();
+    const key = container.querySelector('#sbKeyInput').value.trim();
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Đang kiểm tra...';
+    try {
+      await testSupabaseConnection(url, key);
+      showToast('Kết nối Supabase thành công và đã tìm thấy 2 bảng mv_stories & mv_kv_settings!', 'success', 4500);
+    } catch (err) {
+      showToast(`Kết nối Supabase thất bại: ${err.message}`, 'error', 5500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Kiểm tra kết nối';
+    }
+  });
+
+  container.querySelector('#saveSbBtn')?.addEventListener('click', async () => {
+    await saveSettings(
+      {
+        supabaseUrl: container.querySelector('#sbUrlInput').value.trim().replace(/\/+$/, ''),
+        supabaseAnonKey: container.querySelector('#sbKeyInput').value.trim(),
+        autoSyncSupabase: container.querySelector('#autoSyncSbCheck').checked,
+      },
+      { silent: true }
+    );
+    showToast('Đã lưu cấu hình Supabase Database!', 'success');
+    renderSettingsView(container, { onSettingsChanged });
+  });
+
+  container.querySelector('#pushSbBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Đang đẩy lên Supabase...';
+    try {
+      const res = await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
+      showToast(
+        `Đã đồng bộ ${res.storiesCount} truyện lên Supabase${
+          res.driveImagesUploaded > 0 ? ` (tự đẩy ${res.driveImagesUploaded} ảnh sang Google Drive)` : ''
+        }!`,
+        'success',
+        4500
+      );
+      renderSettingsView(container, { onSettingsChanged });
+    } catch (err) {
+      showToast(`Lỗi đẩy lên Supabase: ${err.message}`, 'error', 5500);
+      btn.disabled = false;
+      btn.textContent = '⬆️ Đẩy dữ liệu lên Supabase';
+    }
+  });
+
+  container.querySelector('#pullSbBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Đang tải từ Supabase...';
+    try {
+      const res = await pullAllFromSupabase({ replaceStories: true });
+      if (res.empty) {
+        showToast('Supabase hiện chưa có dữ liệu truyện nào.', 'info');
+      } else {
+        showToast(`Đã tải ${res.storiesCount} truyện & cấu hình mới nhất từ Supabase!`, 'success', 4500);
+        window.dispatchEvent(new CustomEvent('mangaverse-auth-changed'));
+      }
+      renderSettingsView(container, { onSettingsChanged });
+    } catch (err) {
+      showToast(`Lỗi tải từ Supabase: ${err.message}`, 'error', 5500);
+      btn.disabled = false;
+      btn.textContent = '⬇️ Tải từ Supabase về';
+    }
   });
 
   container.querySelector('#exportBackupBtn')?.addEventListener('click', async () => {

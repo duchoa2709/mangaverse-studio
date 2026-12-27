@@ -1,0 +1,267 @@
+import {
+  getSettings,
+  saveSettings,
+  getAllStories,
+  importAllData,
+  onDbMutated,
+} from './db.js';
+import {
+  getDriveSessionStatus,
+  uploadImageDataUrlToDrivePublic,
+  sanitizeFileName,
+} from './storage-sync.js';
+import { PUBLIC_CONFIG } from './public-config.js';
+
+export const SUPABASE_SCHEMA_SQL = `-- Chạy 1 lần trong Supabase Dashboard -> SQL Editor -> New Query
+CREATE TABLE IF NOT EXISTS public.mv_kv_settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.mv_stories (
+  id TEXT PRIMARY KEY,
+  data JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.mv_kv_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.mv_stories ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow read settings" ON public.mv_kv_settings;
+CREATE POLICY "Allow read settings" ON public.mv_kv_settings FOR SELECT USING (true);
+DROP POLICY IF EXISTS "Allow write settings" ON public.mv_kv_settings;
+CREATE POLICY "Allow write settings" ON public.mv_kv_settings FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow read stories" ON public.mv_stories;
+CREATE POLICY "Allow read stories" ON public.mv_stories FOR SELECT USING (true);
+DROP POLICY IF EXISTS "Allow write stories" ON public.mv_stories;
+CREATE POLICY "Allow write stories" ON public.mv_stories FOR ALL USING (true) WITH CHECK (true);`;
+
+export async function getActiveSupabaseConfig(overrideUrl = '', overrideKey = '') {
+  const s = await getSettings();
+  const url = (overrideUrl || s.supabaseUrl || PUBLIC_CONFIG.supabaseUrl || '').trim().replace(/\/+$/, '');
+  const anonKey = (overrideKey || s.supabaseAnonKey || PUBLIC_CONFIG.supabaseAnonKey || '').trim();
+  return { url, anonKey, configured: Boolean(url && anonKey) };
+}
+
+async function sbFetch(url, anonKey, path, options = {}) {
+  const res = await fetch(`${url}/rest/v1/${path}`, {
+    ...options,
+    headers: {
+      apikey: anonKey,
+      Authorization: `Bearer ${anonKey}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Supabase (${res.status}): ${txt.slice(0, 200)}`);
+  }
+  return res;
+}
+
+export async function testSupabaseConnection(urlInput = '', keyInput = '') {
+  const { url, anonKey, configured } = await getActiveSupabaseConfig(urlInput, keyInput);
+  if (!configured) throw new Error('Hãy nhập đủ Supabase Project URL và Anon Key.');
+  await sbFetch(url, anonKey, 'mv_kv_settings?select=key&limit=1');
+  await sbFetch(url, anonKey, 'mv_stories?select=id&limit=1');
+  return { ok: true, url };
+}
+
+function isHeavyBase64Image(src) {
+  return typeof src === 'string' && src.startsWith('data:image/') && !src.startsWith('data:image/svg+xml') && src.length > 4000;
+}
+
+// Offload heavy base64 images inside a story to Google Drive (public link) so Supabase DB stays tiny!
+async function offloadStoryImagesToDrive(story) {
+  if (!getDriveSessionStatus().connected) return { story, uploadedCount: 0 };
+  const clone = JSON.parse(JSON.stringify(story));
+  let uploadedCount = 0;
+
+  // 1. Main cover
+  if (isHeavyBase64Image(clone.coverUrl)) {
+    const up = await uploadImageDataUrlToDrivePublic(
+      clone.coverUrl,
+      `${sanitizeFileName(clone.title)}_cover.png`,
+      clone.title
+    );
+    clone.coverUrl = up.url;
+    uploadedCount++;
+  }
+
+  // 2. Volume covers
+  for (let i = 0; i < (clone.volumes || []).length; i++) {
+    const v = clone.volumes[i];
+    if (isHeavyBase64Image(v.coverUrl)) {
+      const up = await uploadImageDataUrlToDrivePublic(
+        v.coverUrl,
+        `${sanitizeFileName(clone.title)}_vol${i + 1}_cover.png`,
+        clone.title
+      );
+      v.coverUrl = up.url;
+      uploadedCount++;
+    }
+  }
+
+  // 3. Manga chapter pages & Light Novel inline images
+  for (let c = 0; c < (clone.chapters || []).length; c++) {
+    const ch = clone.chapters[c];
+    for (let p = 0; p < (ch.pages || []).length; p++) {
+      const pg = ch.pages[p];
+      if (isHeavyBase64Image(pg.imageDataUrl)) {
+        const fname = pg.storage?.originalFileName || `ch${c + 1}_p${String(p + 1).padStart(3, '0')}.png`;
+        const up = await uploadImageDataUrlToDrivePublic(pg.imageDataUrl, fname, clone.title);
+        pg.imageDataUrl = up.url;
+        pg.storage = { ...(pg.storage || {}), driveFileId: up.fileId, drivePublicUrl: up.url };
+        uploadedCount++;
+      }
+    }
+    for (let m = 0; m < (ch.images || []).length; m++) {
+      const im = ch.images[m];
+      if (isHeavyBase64Image(im.dataUrl)) {
+        const up = await uploadImageDataUrlToDrivePublic(
+          im.dataUrl,
+          `ch${c + 1}_illus_${m + 1}.png`,
+          clone.title
+        );
+        im.dataUrl = up.url;
+        uploadedCount++;
+      }
+    }
+  }
+
+  // Keep top-level pages synced with chapter 0 if manga
+  if (clone.type === 'manga' && clone.chapters?.[0]?.pages) {
+    clone.pages = clone.chapters[0].pages;
+  }
+
+  return { story: clone, uploadedCount };
+}
+
+export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
+  const { url, anonKey, configured } = await getActiveSupabaseConfig();
+  if (!configured) throw new Error('Chưa cấu hình Supabase URL & Anon Key.');
+
+  const [stories, settings] = await Promise.all([getAllStories(), getSettings()]);
+  let totalDriveUploads = 0;
+
+  const rows = [];
+  for (const st of stories) {
+    const { story: prepared, uploadedCount } = offloadToDrive
+      ? await offloadStoryImagesToDrive(st)
+      : { story: st, uploadedCount: 0 };
+    totalDriveUploads += uploadedCount;
+    rows.push({
+      id: prepared.id,
+      data: prepared,
+      updated_at: new Date().toISOString(),
+    });
+  }
+
+  if (rows.length > 0) {
+    await sbFetch(url, anonKey, 'mv_stories', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(rows),
+    });
+  }
+
+  // Push shared global settings (strip secret AI keys & local-only user session!)
+  const sharedSettings = {
+    siteName: settings.siteName,
+    siteSubtitle: settings.siteSubtitle,
+    siteLogoUrl: settings.siteLogoUrl,
+    genreTags: settings.genreTags,
+    adultTags: settings.adultTags,
+    customTags: settings.customTags,
+    users: settings.users,
+    reports: settings.reports,
+    notifications: settings.notifications,
+    emailjsServiceId: settings.emailjsServiceId,
+    emailjsTemplateId: settings.emailjsTemplateId,
+    emailjsPublicKey: settings.emailjsPublicKey,
+  };
+
+  await sbFetch(url, anonKey, 'mv_kv_settings', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify([
+      {
+        key: 'global_settings',
+        value: sharedSettings,
+        updated_at: new Date().toISOString(),
+      },
+    ]),
+  });
+
+  const now = Date.now();
+  await saveSettings({ lastSupabaseSyncAt: now }, { silent: true });
+  return { storiesCount: rows.length, driveImagesUploaded: totalDriveUploads, syncedAt: now };
+}
+
+export async function pullAllFromSupabase({ replaceStories = true } = {}) {
+  const { url, anonKey, configured } = await getActiveSupabaseConfig();
+  if (!configured) return { ok: false, reason: 'not_configured' };
+
+  const [storiesRes, settingsRes] = await Promise.all([
+    sbFetch(url, anonKey, 'mv_stories?select=id,data'),
+    sbFetch(url, anonKey, 'mv_kv_settings?key=eq.global_settings&select=value'),
+  ]);
+
+  const storyRows = await storiesRes.json();
+  const settingRows = await settingsRes.json();
+
+  const stories = Array.isArray(storyRows) ? storyRows.map((r) => r.data).filter((s) => s && s.id) : [];
+  const remoteSettings = Array.isArray(settingRows) && settingRows[0]?.value ? settingRows[0].value : null;
+
+  if (stories.length === 0 && !remoteSettings) {
+    return { ok: true, empty: true, storiesCount: 0 };
+  }
+
+  const currentLocal = await getSettings();
+  const mergedSettings = remoteSettings
+    ? {
+        ...currentLocal,
+        ...remoteSettings,
+        // Keep local user login session & local API keys untouched!
+        currentUserId: currentLocal.currentUserId,
+        geminiApiKey: currentLocal.geminiApiKey,
+        openaiApiKey: currentLocal.openaiApiKey,
+        provider: currentLocal.provider,
+        supabaseUrl: currentLocal.supabaseUrl || url,
+        supabaseAnonKey: currentLocal.supabaseAnonKey || anonKey,
+      }
+    : currentLocal;
+
+  await importAllData(
+    { stories, settings: mergedSettings },
+    { replaceStories: replaceStories && stories.length > 0, restoreAllSettings: true }
+  );
+
+  await saveSettings({ lastSupabaseSyncAt: Date.now() }, { silent: true });
+  return { ok: true, empty: false, storiesCount: stories.length };
+}
+
+let sbTimer = null;
+let sbAutoInit = false;
+
+export function initAutoSupabaseSync() {
+  if (sbAutoInit) return;
+  sbAutoInit = true;
+
+  onDbMutated(() => {
+    clearTimeout(sbTimer);
+    sbTimer = setTimeout(async () => {
+      try {
+        const s = await getSettings();
+        const cfg = await getActiveSupabaseConfig();
+        if (!cfg.configured || s.autoSyncSupabase === false) return;
+        await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
+      } catch (err) {
+        console.warn('Auto Supabase sync skipped:', err.message);
+      }
+    }, 1800);
+  });
+}

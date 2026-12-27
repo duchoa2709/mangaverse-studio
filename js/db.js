@@ -140,6 +140,11 @@ export const DEFAULT_SETTINGS = {
   autoSyncDrive: true,
   autoSyncDriveDb: true,
   lastDriveDbSyncAt: 0,
+  // Supabase Cloud DB (Hybrid: Supabase stores metadata/text/users/comments, Drive stores images)
+  supabaseUrl: '',
+  supabaseAnonKey: '',
+  autoSyncSupabase: true,
+  lastSupabaseSyncAt: 0,
   // Gmail OTP recovery (optional EmailJS real email delivery)
   emailjsServiceId: '',
   emailjsTemplateId: '',

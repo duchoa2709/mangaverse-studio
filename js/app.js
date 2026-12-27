@@ -18,6 +18,7 @@ import { renderAdminView } from './components/admin.js';
 import { renderAccountDashboard } from './components/account-dashboard.js';
 import { openAuthModal } from './components/auth-modal.js';
 import { initAutoDriveDbSync } from './storage-sync.js';
+import { pullAllFromSupabase, initAutoSupabaseSync, getActiveSupabaseConfig } from './supabase-sync.js';
 
 const mainView = document.getElementById('mainView');
 const jobDrawer = document.getElementById('jobDrawer');
@@ -343,9 +344,19 @@ window.addEventListener('mangaverse-auth-changed', () => {
 (async function init() {
   const cachedTheme = localStorage.getItem('mangaverse_ui_theme');
   if (cachedTheme) applyUiTheme(cachedTheme);
+  // If Supabase is configured (via settings or public-config.js), pull latest shared DB first!
+  try {
+    const sbCfg = await getActiveSupabaseConfig();
+    if (sbCfg.configured) {
+      await pullAllFromSupabase({ replaceStories: true });
+    }
+  } catch (err) {
+    console.warn('Initial Supabase pull skipped:', err.message);
+  }
   await seedDemoDataIfEmpty();
   await seedExtraDemoStories();
   initAutoDriveDbSync();
+  initAutoSupabaseSync();
   const s = await getSettings();
   applyUiTheme(s.uiTheme || cachedTheme || 'dark');
   await applyBranding(s);

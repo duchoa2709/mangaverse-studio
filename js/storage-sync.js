@@ -381,6 +381,39 @@ export async function downloadDriveFileAsDataUrl(fileId) {
   return blobToDataUrl(blob);
 }
 
+// Make a Google Drive file readable by anyone with the link (for hybrid Supabase DB + Drive Images)
+export async function makeDriveFilePublic(fileId) {
+  if (!fileId) return;
+  await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+  });
+}
+
+export function getDrivePublicImageUrl(fileId) {
+  return `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}`;
+}
+
+// Upload any base64 dataUrl image to Google Drive (public viewer link) and return { fileId, url }
+export async function uploadImageDataUrlToDrivePublic(dataUrl, fileName, storyTitle = 'Assets') {
+  if (!getDriveSessionStatus().connected) {
+    throw new Error('Chưa kết nối Google Drive để tải ảnh lên.');
+  }
+  const settings = await getSettings();
+  if (!driveSession.rootFolderId) {
+    driveSession.rootFolderId = await ensureDriveFolder(settings.googleDriveFolderName || 'MangaVerse Studio');
+  }
+  const folderId = await ensureDriveFolder(sanitizeFileName(storyTitle), driveSession.rootFolderId);
+  const blob = dataUrlToBlob(dataUrl);
+  const uploaded = await uploadBlobToDrive(blob, fileName, folderId, null);
+  await makeDriveFilePublic(uploaded.id);
+  return {
+    fileId: uploaded.id,
+    url: getDrivePublicImageUrl(uploaded.id),
+  };
+}
+
 // ============================================================
 // 2B. GOOGLE DRIVE CLOUD DATABASE (Cross-Browser Sync)
 // ============================================================
