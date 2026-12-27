@@ -1,0 +1,419 @@
+import { getSettings, saveSettings, exportAllData, importAllData } from '../db.js';
+import { showToast } from '../jobs.js';
+import {
+  isLocalFolderSupported,
+  pickLocalFolder,
+  disconnectLocalFolder,
+  connectGoogleDrive,
+  disconnectGoogleDrive,
+  getDriveSessionStatus,
+  findDriveDatabaseFile,
+  saveDatabaseToGoogleDrive,
+  loadDatabaseFromGoogleDrive,
+} from '../storage-sync.js';
+
+export async function renderSettingsView(container, { onSettingsChanged }) {
+  const settings = await getSettings();
+  const driveStatus = getDriveSessionStatus();
+
+  container.innerHTML = `
+    <div style="max-width:760px;margin:0 auto" class="col-gap">
+      <div>
+        <h1 style="margin:0 0 6px;font-size:22px">Cài đặt AI & Dữ liệu</h1>
+        <p class="muted" style="margin:0">Chọn nhà cung cấp AI linh hoạt (Gemini API hoặc OpenAI API) để nhận diện chữ (OCR), dịch theo mạch truyện và tự động chọn font chữ phù hợp.</p>
+      </div>
+
+      <div class="panel col-gap">
+        <h3 style="margin:0">1. Nhà cung cấp AI dịch thuật & OCR</h3>
+
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+          <button type="button" class="font-option ${settings.provider === 'demo' ? 'active' : ''}" data-prov="demo" style="padding:12px">
+            <span class="sample" style="font-size:14px;font-weight:700">Chế độ Demo</span>
+            <span class="meta">Thử nghiệm miễn phí ngay, không cần API key</span>
+          </button>
+          <button type="button" class="font-option ${settings.provider === 'gemini' ? 'active' : ''}" data-prov="gemini" style="padding:12px">
+            <span class="sample" style="font-size:14px;font-weight:700">Google Gemini API</span>
+            <span class="meta">Định vị bong bóng manga & dịch tiếng Việt rất chuẩn</span>
+          </button>
+          <button type="button" class="font-option ${settings.provider === 'openai' ? 'active' : ''}" data-prov="openai" style="padding:12px">
+            <span class="sample" style="font-size:14px;font-weight:700">OpenAI API</span>
+            <span class="meta">Hỗ trợ GPT-4o / GPT-4o-mini đa ngôn ngữ</span>
+          </button>
+        </div>
+
+        <div id="geminiFields" class="col-gap ${settings.provider !== 'gemini' ? 'hidden' : ''}">
+          <div class="field">
+            <label>Gemini API Key (Lưu cục bộ trên trình duyệt — lấy key tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--secondary)">Google AI Studio</a>)</label>
+            <input id="geminiKeyInput" type="password" class="input" value="${settings.geminiApiKey || ''}" placeholder="AIzaSy..." />
+          </div>
+          <div class="field">
+            <label>Model Gemini</label>
+            <select id="geminiModelSelect" class="select">
+              <option value="gemini-2.5-flash" ${settings.geminiModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Nhanh, chính xác, khuyên dùng)</option>
+              <option value="gemini-2.5-pro" ${settings.geminiModel === 'gemini-2.5-pro' ? 'selected' : ''}>gemini-2.5-pro (Dịch văn học & ngữ cảnh sâu nhất)</option>
+              <option value="gemini-2.0-flash" ${settings.geminiModel === 'gemini-2.0-flash' ? 'selected' : ''}>gemini-2.0-flash</option>
+            </select>
+          </div>
+          <div>
+            <button type="button" id="testGeminiBtn" class="btn btn-secondary btn-sm">Kiểm tra kết nối Gemini</button>
+          </div>
+        </div>
+
+        <div id="openaiFields" class="col-gap ${settings.provider !== 'openai' ? 'hidden' : ''}">
+          <div class="field">
+            <label>OpenAI API Key (Lưu cục bộ trên trình duyệt của bạn)</label>
+            <input id="openaiKeyInput" type="password" class="input" value="${settings.openaiApiKey || ''}" placeholder="sk-..." />
+          </div>
+          <div class="field">
+            <label>Model OpenAI</label>
+            <select id="openaiModelSelect" class="select">
+              <option value="gpt-4o-mini" ${settings.openaiModel === 'gpt-4o-mini' ? 'selected' : ''}>gpt-4o-mini (Nhanh & tiết kiệm)</option>
+              <option value="gpt-4o" ${settings.openaiModel === 'gpt-4o' ? 'selected' : ''}>gpt-4o (OCR & dịch chất lượng cao)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="row-gap" style="cursor:pointer">
+          <input id="autoMemCheck" type="checkbox" ${settings.autoUpdateMemory ? 'checked' : ''} />
+          <span>Tự động cập nhật Tóm tắt cốt truyện & Từ điển nhân vật sau mỗi trang/chương dịch</span>
+        </label>
+
+        <div>
+          <button id="saveSettingsBtn" class="btn btn-primary">Lưu cấu hình AI</button>
+        </div>
+      </div>
+
+      <div class="panel col-gap">
+        <h3 style="margin:0">2. Chế độ Lưu trữ & Tự động Đồng bộ (Chọn 1 trong 2)</h3>
+        <p class="muted-xs">Chọn duy nhất 1 nơi lưu trữ chính. Khi bạn bấm <strong>"💾 Lưu hoàn thành & Đồng bộ"</strong> hoặc sau khi dịch xong, dữ liệu sẽ tự động đồng bộ về đúng nơi đã chọn.</p>
+
+        <!-- Exclusive 1-of-2 Storage Mode Selector -->
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <button type="button" class="font-option ${(settings.storageMode || 'local') === 'local' ? 'active' : ''}" data-smode="local" style="padding:12px">
+            <span class="sample" style="font-size:14px;font-weight:700">📁 Lưu Thư mục Local (Máy tính)</span>
+            <span class="meta">Lưu ảnh gốc, ảnh đã dịch PNG & manifest vào thư mục trên ổ cứng</span>
+          </button>
+          <button type="button" class="font-option ${settings.storageMode === 'drive' ? 'active' : ''}" data-smode="drive" style="padding:12px">
+            <span class="sample" style="font-size:14px;font-weight:700">☁️ Lưu & Đồng bộ Google Drive</span>
+            <span class="meta">Tự động đồng bộ toàn bộ Database & ảnh đã dịch dùng chung mọi trình duyệt</span>
+          </button>
+        </div>
+
+        <!-- Local Folder Panel (shown only when storageMode === 'local') -->
+        <div id="localStoragePanel" class="col-gap ${(settings.storageMode || 'local') !== 'local' ? 'hidden' : ''}" style="padding:14px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border)">
+          <div class="row-between">
+            <div>
+              <strong style="font-size:13.5px">📁 Thư mục cục bộ trên máy tính</strong>
+              <div class="muted-xs" id="localFolderStatusText">
+                ${
+                  settings.localFolderName
+                    ? `Đang liên kết thư mục: <strong style="color:#86efac">${settings.localFolderName}</strong>`
+                    : 'Chưa chọn thư mục lưu trên máy tính'
+                }
+              </div>
+            </div>
+            <div class="row-gap-sm">
+              <button type="button" id="pickLocalFolderBtn" class="btn btn-secondary btn-sm" ${!isLocalFolderSupported() ? 'disabled' : ''}>
+                ${settings.localFolderName ? 'Đổi thư mục' : 'Chọn thư mục trên máy'}
+              </button>
+              ${
+                settings.localFolderName
+                  ? `<button type="button" id="disconnectLocalBtn" class="btn btn-ghost btn-xs">Ngắt liên kết</button>`
+                  : ''
+              }
+            </div>
+          </div>
+          <label class="row-gap" style="cursor:pointer;font-size:13px">
+            <input id="autoSaveLocalCheck" type="checkbox" ${settings.autoSaveLocal !== false ? 'checked' : ''} />
+            <span>Tự động lưu ảnh đã dịch (PNG) vào thư mục máy tính sau khi dịch xong</span>
+          </label>
+          <div>
+            <button type="button" id="saveLocalModeBtn" class="btn btn-primary btn-sm">Lưu chế độ Local</button>
+          </div>
+        </div>
+
+        <!-- Google Drive Panel (shown only when storageMode === 'drive') -->
+        <div id="driveStoragePanel" class="col-gap ${settings.storageMode !== 'drive' ? 'hidden' : ''}" style="padding:14px;border-radius:10px;background:var(--bg-card);border:1px solid var(--border)">
+          <div class="row-between">
+            <div>
+              <strong style="font-size:13.5px">☁️ Google Drive (Cloud Database dùng chung mọi trình duyệt)</strong>
+              <div class="muted-xs">
+                ${
+                  driveStatus.connected
+                    ? `<span style="color:#86efac">Đã kết nối: ${driveStatus.userEmail}</span>`
+                    : 'Kết nối Google Drive để tự động đồng bộ toàn bộ truyện, ảnh, bình luận, tài khoản và tiến độ đọc.'
+                }
+                ${
+                  settings.lastDriveDbSyncAt
+                    ? ` • Đồng bộ gần nhất: ${new Date(settings.lastDriveDbSyncAt).toLocaleString('vi-VN')}`
+                    : ''
+                }
+              </div>
+            </div>
+            <div class="row-gap-sm">
+              ${
+                driveStatus.connected
+                  ? `<button type="button" id="disconnectDriveBtn" class="btn btn-danger btn-sm">Ngắt Google Drive</button>`
+                  : `<button type="button" id="connectDriveBtn" class="btn btn-primary btn-sm">Kết nối Google Drive</button>`
+              }
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+            <div class="field">
+              <label>Google OAuth Client ID (Web Application)</label>
+              <input id="googleClientIdInput" class="input" value="${settings.googleClientId || ''}" placeholder="1234567890-xxxx.apps.googleusercontent.com" />
+            </div>
+            <div class="field">
+              <label>Tên thư mục trên Drive</label>
+              <input id="googleFolderNameInput" class="input" value="${settings.googleDriveFolderName || 'MangaVerse Studio'}" placeholder="MangaVerse Studio" />
+            </div>
+          </div>
+
+          <div class="muted-xs">
+            Hướng dẫn nhanh: Tạo OAuth Client ID (Web) trên <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener" style="color:var(--secondary)">Google Cloud Console</a>, bật Google Drive API và thêm <code>${window.location.origin}</code> vào mục Authorized JavaScript origins.
+          </div>
+
+          <label class="row-gap" style="cursor:pointer;font-size:13px">
+            <input id="autoSyncDriveDbCheck" type="checkbox" ${settings.autoSyncDriveDb !== false ? 'checked' : ''} />
+            <span><strong>Tự động đồng bộ toàn bộ Database (<code>mangaverse-db.json</code>) lên Google Drive</strong></span>
+          </label>
+
+          <label class="row-gap" style="cursor:pointer;font-size:13px">
+            <input id="autoSyncDriveCheck" type="checkbox" ${settings.autoSyncDrive !== false ? 'checked' : ''} />
+            <span>Tự động tải ảnh đã dịch (PNG) lên thư mục truyện trên Google Drive</span>
+          </label>
+
+          <div class="row-gap">
+            <button type="button" id="saveStorageSettingsBtn" class="btn btn-secondary btn-sm">Lưu cấu hình Drive</button>
+            <button type="button" id="pushDriveDbBtn" class="btn btn-primary btn-sm" ${!driveStatus.connected ? 'disabled title="Hãy kết nối Google Drive trước"' : ''}>⬆️ Lưu Database lên Drive ngay</button>
+            <button type="button" id="pullDriveDbBtn" class="btn btn-sm" ${!driveStatus.connected ? 'disabled title="Hãy kết nối Google Drive trước"' : ''}>⬇️ Tải Database từ Drive về máy này</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel col-gap">
+        <h3 style="margin:0">3. Sao lưu & Khôi phục Thư viện cục bộ</h3>
+        <p class="muted-xs">Toàn bộ truyện, ảnh manga, bản dịch, tiến độ đọc và bộ nhớ cốt truyện được lưu an toàn trong trình duyệt (IndexedDB). Bạn có thể xuất file JSON để chuyển sang máy khác.</p>
+        <div class="row-gap">
+          <button id="exportBackupBtn" class="btn btn-secondary">Xuất file sao lưu (.json)</button>
+          <label class="btn" style="cursor:pointer">
+            Nhập file sao lưu (.json)
+            <input id="importBackupInput" type="file" accept=".json" class="hidden" />
+          </label>
+        </div>
+      </div>
+    </div>
+  `;
+
+  let selectedProvider = settings.provider;
+
+  container.querySelectorAll('[data-prov]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedProvider = btn.dataset.prov;
+      container.querySelectorAll('[data-prov]').forEach((b) => b.classList.toggle('active', b === btn));
+      container.querySelector('#geminiFields').classList.toggle('hidden', selectedProvider !== 'gemini');
+      container.querySelector('#openaiFields').classList.toggle('hidden', selectedProvider !== 'openai');
+    });
+  });
+
+  container.querySelector('#testGeminiBtn')?.addEventListener('click', async (e) => {
+    const key = container.querySelector('#geminiKeyInput').value.trim();
+    const model = container.querySelector('#geminiModelSelect').value;
+    if (!key) {
+      showToast('Hãy nhập Gemini API Key trước khi kiểm tra.', 'warning');
+      return;
+    }
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = 'Đang kiểm tra...';
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: 'Trả lời ngắn gọn: OK' }] }] }),
+        }
+      );
+      if (!res.ok) {
+        const err = await res.text();
+        throw new Error(`HTTP ${res.status}: ${err.slice(0, 140)}`);
+      }
+      showToast(`Kết nối Gemini (${model}) thành công! Hãy bấm "Lưu cấu hình AI".`, 'success');
+    } catch (err) {
+      showToast(`Kết nối thất bại: ${err.message}`, 'error', 5000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Kiểm tra kết nối Gemini';
+    }
+  });
+
+  container.querySelector('#saveSettingsBtn')?.addEventListener('click', async () => {
+    const next = await saveSettings({
+      provider: selectedProvider,
+      geminiApiKey: container.querySelector('#geminiKeyInput').value.trim(),
+      geminiModel: container.querySelector('#geminiModelSelect').value,
+      openaiApiKey: container.querySelector('#openaiKeyInput').value.trim(),
+      openaiModel: container.querySelector('#openaiModelSelect').value,
+      autoUpdateMemory: container.querySelector('#autoMemCheck').checked,
+    });
+    showToast('Đã lưu cài đặt AI!', 'success');
+    if (onSettingsChanged) onSettingsChanged(next);
+  });
+
+  let selectedStorageMode = settings.storageMode || 'local';
+
+  container.querySelectorAll('[data-smode]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      selectedStorageMode = btn.getAttribute('data-smode');
+      container.querySelectorAll('[data-smode]').forEach((b) => b.classList.toggle('active', b === btn));
+      container.querySelector('#localStoragePanel')?.classList.toggle('hidden', selectedStorageMode !== 'local');
+      container.querySelector('#driveStoragePanel')?.classList.toggle('hidden', selectedStorageMode !== 'drive');
+      await saveSettings({ storageMode: selectedStorageMode });
+      showToast(
+        selectedStorageMode === 'drive'
+          ? 'Đã chuyển sang chế độ lưu & đồng bộ Google Drive.'
+          : 'Đã chuyển sang chế độ lưu Thư mục Local trên máy.',
+        'info'
+      );
+    });
+  });
+
+  container.querySelector('#saveLocalModeBtn')?.addEventListener('click', async () => {
+    await saveSettings({
+      storageMode: 'local',
+      autoSaveLocal: container.querySelector('#autoSaveLocalCheck').checked,
+    });
+    showToast('Đã lưu chế độ lưu Thư mục Local!', 'success');
+  });
+
+  container.querySelector('#pickLocalFolderBtn')?.addEventListener('click', async () => {
+    try {
+      const handle = await pickLocalFolder();
+      await saveSettings({ storageMode: 'local', autoSaveLocal: true });
+      showToast(`Đã liên kết thư mục cục bộ: <strong>${handle.name}</strong>`, 'success');
+      renderSettingsView(container, { onSettingsChanged });
+    } catch (err) {
+      if (err.name !== 'AbortError') showToast(err.message, 'error');
+    }
+  });
+
+  container.querySelector('#disconnectLocalBtn')?.addEventListener('click', async () => {
+    await disconnectLocalFolder();
+    showToast('Đã ngắt liên kết thư mục cục bộ.', 'info');
+    renderSettingsView(container, { onSettingsChanged });
+  });
+
+  container.querySelector('#saveStorageSettingsBtn')?.addEventListener('click', async () => {
+    await saveSettings({
+      storageMode: selectedStorageMode,
+      autoSaveLocal: container.querySelector('#autoSaveLocalCheck').checked,
+      googleClientId: container.querySelector('#googleClientIdInput').value.trim(),
+      googleDriveFolderName: container.querySelector('#googleFolderNameInput').value.trim() || 'MangaVerse Studio',
+      autoSyncDriveDb: container.querySelector('#autoSyncDriveDbCheck').checked,
+      autoSyncDrive: container.querySelector('#autoSyncDriveCheck').checked,
+    });
+    showToast('Đã lưu cấu hình đồng bộ Google Drive!', 'success');
+  });
+
+  container.querySelector('#connectDriveBtn')?.addEventListener('click', async () => {
+    const clientId = container.querySelector('#googleClientIdInput').value.trim();
+    const folderName = container.querySelector('#googleFolderNameInput').value.trim() || 'MangaVerse Studio';
+    await saveSettings({ googleClientId: clientId, googleDriveFolderName: folderName }, { silent: true });
+    try {
+      const status = await connectGoogleDrive(clientId);
+      showToast(`Kết nối Google Drive thành công (${status.userEmail})!`, 'success');
+
+      // Check if an existing cloud database file exists on Google Drive
+      const existingDb = await findDriveDatabaseFile();
+      if (existingDb) {
+        if (
+          confirm(
+            `Tìm thấy bản Database đã lưu trên Google Drive (${existingDb.name}). Bạn có muốn tải toàn bộ dữ liệu từ Google Drive về trình duyệt này ngay không?`
+          )
+        ) {
+          const res = await loadDatabaseFromGoogleDrive({ replaceLocal: true });
+          showToast(`Đã khôi phục ${res.storiesCount} truyện & toàn bộ cấu hình từ Google Drive!`, 'success', 4500);
+          window.dispatchEvent(new CustomEvent('mangaverse-auth-changed'));
+        }
+      } else {
+        // First time connecting on this Drive -> push initial DB backup
+        await saveDatabaseToGoogleDrive();
+        showToast('Đã tạo bản lưu Database đầu tiên trên Google Drive!', 'info');
+      }
+
+      renderSettingsView(container, { onSettingsChanged });
+    } catch (err) {
+      showToast(`Lỗi kết nối Google Drive: ${err.message}`, 'error', 5500);
+    }
+  });
+
+  container.querySelector('#pushDriveDbBtn')?.addEventListener('click', async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = 'Đang đồng bộ lên Drive...';
+    try {
+      const res = await saveDatabaseToGoogleDrive();
+      showToast(`Đã lưu toàn bộ Database (${res.storiesCount} truyện) lên Google Drive!`, 'success');
+      renderSettingsView(container, { onSettingsChanged });
+    } catch (err) {
+      showToast(`Lỗi đẩy Database lên Drive: ${err.message}`, 'error', 5000);
+      btn.disabled = false;
+      btn.textContent = '⬆️ Lưu Database lên Drive ngay';
+    }
+  });
+
+  container.querySelector('#pullDriveDbBtn')?.addEventListener('click', async (e) => {
+    if (!confirm('Tải Database từ Google Drive sẽ cập nhật dữ liệu trên trình duyệt này theo bản trên Google Drive. Tiếp tục?')) {
+      return;
+    }
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = 'Đang tải từ Drive...';
+    try {
+      const res = await loadDatabaseFromGoogleDrive({ replaceLocal: true });
+      if (!res.found) {
+        showToast('Chưa tìm thấy file mangaverse-db.json trên Google Drive.', 'warning');
+      } else {
+        showToast(`Đã tải về thành công ${res.storiesCount} truyện & toàn bộ dữ liệu từ Google Drive!`, 'success', 4500);
+        window.dispatchEvent(new CustomEvent('mangaverse-auth-changed'));
+      }
+      renderSettingsView(container, { onSettingsChanged });
+    } catch (err) {
+      showToast(`Lỗi tải Database từ Drive: ${err.message}`, 'error', 5000);
+      btn.disabled = false;
+      btn.textContent = '⬇️ Tải Database từ Drive về máy này';
+    }
+  });
+
+  container.querySelector('#disconnectDriveBtn')?.addEventListener('click', () => {
+    disconnectGoogleDrive();
+    showToast('Đã ngắt kết nối Google Drive.', 'info');
+    renderSettingsView(container, { onSettingsChanged });
+  });
+
+  container.querySelector('#exportBackupBtn')?.addEventListener('click', async () => {
+    const data = await exportAllData();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mangaverse-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Đã tải xuống file sao lưu thư viện!', 'success');
+  });
+
+  container.querySelector('#importBackupInput')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const json = JSON.parse(await file.text());
+      const count = await importAllData(json);
+      showToast(`Đã khôi phục thành công ${count} bộ truyện!`, 'success');
+    } catch (err) {
+      showToast(`Lỗi nhập sao lưu: ${err.message}`, 'error');
+    }
+  });
+}

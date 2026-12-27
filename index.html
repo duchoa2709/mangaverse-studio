@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MangaVerse Studio — Dịch & Redraw Manga / Truyện Chữ AI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <!-- Curated Vietnamese-compatible fonts for UI, Manga Dialogue, Shout, Narration, Handwritten, SFX, and Novel Reading -->
+  <link
+    href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Amatic+SC:wght@700&family=Anton&family=Balsamiq+Sans:ital,wght@0,400;0,700;1,400;1,700&family=Bangers&family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=Bungee&family=Caveat:wght@600;700&family=Dancing+Script:wght@600;700&family=Lora:ital,wght@0,400;0,600;0,700;1,400&family=Mali:ital,wght@0,500;0,700;1,500;1,700&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Montserrat:ital,wght@0,700;0,900;1,700&family=Nunito:ital,wght@0,500;0,700;0,800;1,500&family=Oswald:wght@600;700&family=Pangolin&family=Patrick+Hand&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Navigation Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="brandBtn" class="brand" title="Về Thư viện">
+          <span class="brand-icon" id="brandLogoSlot">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              <path d="M9 7h6M9 11h6M9 15h4" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong id="brandTitleText">MangaVerse</strong>
+            <small id="brandSubText">Studio</small>
+          </span>
+        </button>
+
+        <nav class="nav-tabs" id="mainNav">
+          <button class="nav-tab active" data-route="library">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            Thư viện
+          </button>
+          <button id="accountNavTab" class="nav-tab hidden" data-route="account">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            Tài khoản
+          </button>
+          <button id="adminNavTab" class="nav-tab hidden" data-route="admin">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            Quản trị
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div id="aiProviderBadge" class="provider-badge" title="Nhà cung cấp AI đang chọn">
+          <span class="dot"></span>
+          <span class="label">Chế độ Demo</span>
+        </div>
+
+        <button id="jobCenterBtn" class="job-pill" title="Tiến trình dịch truyện">
+          <span class="job-spinner hidden" id="jobHeaderSpinner"></span>
+          <svg id="jobHeaderIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span id="jobPillText">Tiến trình dịch</span>
+          <span class="job-count hidden" id="jobCountBadge">0</span>
+        </button>
+
+        <button id="themeToggleBtn" class="btn-icon" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">
+          <svg id="themeIconSun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+          <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+
+        <div id="authUserBox" class="row-gap-sm"></div>
+      </div>
+    </header>
+
+    <!-- Main Dynamic View Container -->
+    <main id="mainView" class="main-view"></main>
+
+    <!-- Translation Progress Drawer -->
+    <aside id="jobDrawer" class="job-drawer hidden">
+      <div class="job-drawer-header">
+        <div>
+          <h3>Tiến trình dịch & Redraw</h3>
+          <p class="muted-xs">Theo dõi thời gian thực các trang & chương đang xử lý</p>
+        </div>
+        <div class="row-gap-sm">
+          <button id="clearDoneJobsBtn" class="btn btn-ghost btn-xs">Xóa đã xong</button>
+          <button id="closeJobDrawerBtn" class="btn-icon" aria-label="Đóng">✕</button>
+        </div>
+      </div>
+      <div id="jobDrawerList" class="job-drawer-list"></div>
+    </aside>
+
+    <!-- Modal Root -->
+    <div id="modalRoot" class="modal-backdrop hidden"></div>
+
+    <!-- Toast Notifications Root -->
+    <div id="toastRoot" class="toast-root"></div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
