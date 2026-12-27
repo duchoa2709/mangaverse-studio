@@ -23,8 +23,6 @@ import { pullAllFromSupabase, initAutoSupabaseSync, getActiveSupabaseConfig } fr
 const mainView = document.getElementById('mainView');
 const appBody = document.getElementById('appBody');
 const appSidebar = document.getElementById('appSidebar');
-const sidebarBackdrop = document.getElementById('sidebarBackdrop');
-const adminMenuToggleBtn = document.getElementById('adminMenuToggleBtn');
 const jobDrawer = document.getElementById('jobDrawer');
 const jobDrawerList = document.getElementById('jobDrawerList');
 const jobCenterBtn = document.getElementById('jobCenterBtn');
@@ -50,19 +48,6 @@ function getInitials(name = 'U') {
     .map((w) => w[0]?.toUpperCase() || '')
     .join('') || 'U';
 }
-
-function closeAdminSidebar() {
-  appSidebar?.classList.remove('open');
-  sidebarBackdrop?.classList.add('hidden');
-}
-
-function toggleAdminSidebar() {
-  const isOpen = appSidebar?.classList.toggle('open');
-  sidebarBackdrop?.classList.toggle('hidden', !isOpen);
-}
-
-adminMenuToggleBtn?.addEventListener('click', toggleAdminSidebar);
-sidebarBackdrop?.addEventListener('click', closeAdminSidebar);
 
 // Persist & restore exact route across F5 reloads via URL hash + localStorage
 const ROUTE_STORAGE_KEY = 'mangaverse_last_route';
@@ -179,13 +164,12 @@ async function renderLeftSidebar() {
   if (!appSidebar) return;
   const [user, settings] = await Promise.all([getCurrentUser(), getSettings()]);
   const isAdmin = Boolean(user && user.role === 'admin');
+  const inAdminSpace = isAdmin && (currentRoute.name === 'admin' || currentRoute.name === 'account');
 
-  // Left tree sidebar applies ONLY to the single Admin account (and stays closed until clicked!)
-  if (adminMenuToggleBtn) {
-    adminMenuToggleBtn.classList.toggle('hidden', !isAdmin);
-  }
-  if (!isAdmin) {
-    closeAdminSidebar();
+  appBody?.classList.toggle('with-admin-sidebar', inAdminSpace);
+  appSidebar.classList.toggle('hidden', !inAdminSpace);
+
+  if (!inAdminSpace) {
     appSidebar.innerHTML = '';
     return;
   }
@@ -207,9 +191,8 @@ async function renderLeftSidebar() {
   };
 
   appSidebar.innerHTML = `
-    <div class="row-between" style="padding:2px 8px 8px;border-bottom:1px solid var(--border)">
+    <div style="padding:2px 8px 8px;border-bottom:1px solid var(--border)">
       <strong style="font-size:13px">🛡️ Menu Quản Trị</strong>
-      <button type="button" id="closeAdminSidebarBtn" class="btn-icon" style="width:28px;height:28px" aria-label="Đóng">✕</button>
     </div>
 
     <!-- Parent 1: Khám phá & Đọc truyện -->
@@ -267,8 +250,6 @@ async function renderLeftSidebar() {
     </div>
   `;
 
-  appSidebar.querySelector('#closeAdminSidebarBtn')?.addEventListener('click', closeAdminSidebar);
-
   appSidebar.querySelectorAll('[data-toggle-sgroup]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const g = btn.getAttribute('data-toggle-sgroup');
@@ -281,7 +262,6 @@ async function renderLeftSidebar() {
   appSidebar.querySelectorAll('[data-snav]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const key = btn.getAttribute('data-snav');
-      closeAdminSidebar();
       if (key === 'lib-all') return navigateTo('library', { typeFilter: 'all' });
       if (key === 'lib-manga') return navigateTo('library', { typeFilter: 'manga' });
       if (key === 'lib-novel') return navigateTo('library', { typeFilter: 'novel' });
@@ -339,7 +319,11 @@ async function refreshAuthHeader() {
       <button id="topbarLogoutBtn" class="btn btn-ghost btn-xs" title="Đăng xuất">Đăng xuất</button>
     `;
     authUserBox.querySelector('#topbarProfileBtn')?.addEventListener('click', () => {
-      navigateTo('account', { tab: 'profile' });
+      if (isAdmin) {
+        navigateTo('admin', { tab: 'branding' });
+      } else {
+        navigateTo('account', { tab: 'profile' });
+      }
     });
     authUserBox.querySelector('#topbarLogoutBtn')?.addEventListener('click', doLogout);
   }
@@ -353,7 +337,6 @@ async function navigateTo(route, payload = null) {
   currentRoute = { name: route, payload };
   saveCurrentRouteState(route, payload);
   mainView.classList.remove('full-bleed');
-  closeAdminSidebar();
 
   const requestLogin = (reason = '') => {
     openAuthModal({

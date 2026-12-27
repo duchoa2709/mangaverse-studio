@@ -19,11 +19,6 @@
     <!-- Top Navigation Bar (Minimal: Brand + User Avatar/Role/Logout) -->
     <header class="topbar">
       <div class="topbar-left">
-        <button id="adminMenuToggleBtn" class="btn btn-sm hidden" title="Mở menu Quản trị viên">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
-          <span>Menu</span>
-        </button>
-
         <button id="brandBtn" class="brand" title="Về Thư viện">
           <span class="brand-icon" id="brandLogoSlot">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -56,10 +51,9 @@
       </div>
     </header>
 
-    <!-- App Body: Left Tree Sidebar + Main Content -->
+    <!-- App Body: Full-Width on Homepage; Docked Left Tree Sidebar + Main Content in Admin -->
     <div id="appBody" class="app-body">
-      <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
-      <aside id="appSidebar" class="app-sidebar" aria-label="Menu chính"></aside>
+      <aside id="appSidebar" class="app-sidebar hidden" aria-label="Menu Quản trị"></aside>
       <main id="mainView" class="main-view"></main>
     </div>
 
