@@ -50,11 +50,11 @@ export function onDbMutated(fn) {
   return () => dbMutationListeners.delete(fn);
 }
 
-function emitDbMutated(kind) {
+function emitDbMutated(kind, entityId = null) {
   if (suppressMutationNotify) return;
   dbMutationListeners.forEach((fn) => {
     try {
-      fn(kind);
+      fn(kind, entityId);
     } catch {}
   });
 }
@@ -81,7 +81,7 @@ export async function saveStory(story, { silent = false, preserveUpdatedAt = fal
     createdAt: story.createdAt || now,
   };
   await txPromise('stories', 'readwrite', (s) => s.put(payload));
-  if (!silent) emitDbMutated('story');
+  if (!silent) emitDbMutated('story', payload.id);
   return payload;
 }
 
@@ -93,7 +93,7 @@ export async function deleteStory(id) {
     pending.add(id);
     localStorage.setItem('mv_pending_sb_deletes', JSON.stringify(Array.from(pending)));
   } catch {}
-  emitDbMutated('story');
+  emitDbMutated('delete-story', id);
   return res;
 }
 
@@ -264,13 +264,29 @@ export function isAdultStory(story, settings) {
   return (story?.tags || []).some((t) => isAdultTag(t, settings));
 }
 
+const SHARED_SETTING_KEYS = new Set([
+  'siteName',
+  'siteSubtitle',
+  'siteLogoUrl',
+  'genreTags',
+  'adultTags',
+  'customTags',
+  'users',
+  'reports',
+  'notifications',
+  'emailjsServiceId',
+  'emailjsTemplateId',
+  'emailjsPublicKey',
+]);
+
 export async function saveSettings(partial, { silent = false } = {}) {
   const current = await getSettings();
-  const next = silent
-    ? { ...current, ...partial }
-    : { ...current, ...partial, settingsUpdatedAt: Date.now() };
+  const hasSharedChange = Object.keys(partial || {}).some((k) => SHARED_SETTING_KEYS.has(k));
+  const next = !silent && hasSharedChange
+    ? { ...current, ...partial, settingsUpdatedAt: Date.now() }
+    : { ...current, ...partial };
   await txPromise('settings', 'readwrite', (s) => s.put({ key: 'app_settings', value: next }));
-  if (!silent) emitDbMutated('settings');
+  if (!silent && hasSharedChange) emitDbMutated('settings');
   return next;
 }
 

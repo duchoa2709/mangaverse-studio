@@ -14,14 +14,67 @@ import { renderMangaPageToCanvas } from './redraw.js';
 
 const LOCAL_DIR_KEY = 'local_output_dir';
 const DRIVE_DB_FILENAME = 'mangaverse-db.json';
+const DRIVE_SESSION_STORAGE_KEY = 'mv_drive_session_v1';
+const DRIVE_EVER_CONNECTED_KEY = 'mv_drive_ever_connected';
 
-// In-memory Google Drive OAuth session
+// Persisted Google Drive OAuth session (survives F5 reload until expiry & silently renews)
 const driveSession = {
   accessToken: null,
   expiresAt: 0,
   rootFolderId: null,
   userEmail: '',
 };
+let driveRefreshTimer = null;
+
+function restoreDriveSession() {
+  try {
+    const raw = localStorage.getItem(DRIVE_SESSION_STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved?.accessToken && Number(saved.expiresAt) > Date.now() + 15000) {
+      driveSession.accessToken = saved.accessToken;
+      driveSession.expiresAt = Number(saved.expiresAt);
+      driveSession.rootFolderId = saved.rootFolderId || null;
+      driveSession.userEmail = saved.userEmail || 'Google Drive';
+    } else {
+      localStorage.removeItem(DRIVE_SESSION_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+function persistDriveSession() {
+  try {
+    if (driveSession.accessToken && driveSession.expiresAt > Date.now()) {
+      localStorage.setItem(
+        DRIVE_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          accessToken: driveSession.accessToken,
+          expiresAt: driveSession.expiresAt,
+          rootFolderId: driveSession.rootFolderId || null,
+          userEmail: driveSession.userEmail || 'Google Drive',
+        })
+      );
+      localStorage.setItem(DRIVE_EVER_CONNECTED_KEY, '1');
+    }
+  } catch {}
+}
+
+function scheduleSilentDriveRefresh() {
+  if (driveRefreshTimer) {
+    clearTimeout(driveRefreshTimer);
+    driveRefreshTimer = null;
+  }
+  if (!driveSession.accessToken || !driveSession.expiresAt) return;
+  const msUntilRefresh = Math.max(30000, driveSession.expiresAt - Date.now() - 120000);
+  driveRefreshTimer = setTimeout(() => {
+    trySilentReconnectDrive({ force: true }).catch(() => {});
+  }, msUntilRefresh);
+}
+
+restoreDriveSession();
+if (driveSession.accessToken) {
+  scheduleSilentDriveRefresh();
+}
 
 // Cache folder creation/lookup promises so concurrent uploads never create duplicate folders
 const folderPromiseCache = new Map();
@@ -202,6 +255,10 @@ export function getDriveSessionStatus() {
 }
 
 export function disconnectGoogleDrive() {
+  if (driveRefreshTimer) {
+    clearTimeout(driveRefreshTimer);
+    driveRefreshTimer = null;
+  }
   if (driveSession.accessToken && window.google?.accounts?.oauth2) {
     try {
       window.google.accounts.oauth2.revoke(driveSession.accessToken);
@@ -212,6 +269,10 @@ export function disconnectGoogleDrive() {
   driveSession.rootFolderId = null;
   driveSession.userEmail = '';
   folderPromiseCache.clear();
+  try {
+    localStorage.removeItem(DRIVE_SESSION_STORAGE_KEY);
+    localStorage.removeItem(DRIVE_EVER_CONNECTED_KEY);
+  } catch {}
 }
 
 async function driveFetch(url, options = {}) {
@@ -321,6 +382,80 @@ export async function connectGoogleDrive(clientIdInput = null) {
     driveSession.userEmail = 'Google Drive';
   }
 
+  persistDriveSession();
+  scheduleSilentDriveRefresh();
+  return getDriveSessionStatus();
+}
+
+// Silently restore/renew Google Drive OAuth token without showing a popup (when user previously connected)
+export async function trySilentReconnectDrive({ force = false } = {}) {
+  if (!force && getDriveSessionStatus().connected) {
+    scheduleSilentDriveRefresh();
+    return getDriveSessionStatus();
+  }
+  try {
+    if (localStorage.getItem(DRIVE_EVER_CONNECTED_KEY) !== '1') {
+      return getDriveSessionStatus();
+    }
+  } catch {
+    return getDriveSessionStatus();
+  }
+  try {
+    const settings = await getSettings();
+    const clientId = (settings.googleClientId || '').trim();
+    if (!clientId) return getDriveSessionStatus();
+    await loadGsiScript();
+
+    const tokenResp = await new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Silent Drive token timeout'));
+        }
+      }, 8000);
+      try {
+        const client = window.google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: 'https://www.googleapis.com/auth/drive.file',
+          callback: (resp) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (resp.error) reject(new Error(resp.error_description || resp.error));
+            else resolve(resp);
+          },
+          error_callback: (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err || new Error('Silent Drive auth declined'));
+          },
+        });
+        client.requestAccessToken({ prompt: '' });
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      }
+    });
+
+    driveSession.accessToken = tokenResp.access_token;
+    driveSession.expiresAt = Date.now() + (Number(tokenResp.expires_in || 3500) - 60) * 1000;
+    const folderName = settings.googleDriveFolderName || 'MangaVerse Studio';
+    driveSession.rootFolderId = await ensureDriveFolder(folderName);
+    try {
+      const aboutRes = await driveFetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)');
+      const about = await aboutRes.json();
+      driveSession.userEmail = about?.user?.emailAddress || about?.user?.displayName || driveSession.userEmail || 'Google Drive';
+    } catch {}
+    persistDriveSession();
+    scheduleSilentDriveRefresh();
+  } catch {
+    // Silent failure: never interrupt startup or show popups
+  }
   return getDriveSessionStatus();
 }
 

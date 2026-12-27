@@ -2,6 +2,7 @@ import {
   getSettings,
   saveSettings,
   getAllStories,
+  getStory,
   saveStory,
   importAllData,
   onDbMutated,
@@ -9,6 +10,7 @@ import {
 import {
   getDriveSessionStatus,
   uploadImageDataUrlToDrivePublic,
+  cleanupDuplicateDriveFiles,
   sanitizeFileName,
 } from './storage-sync.js';
 import { PUBLIC_CONFIG } from './public-config.js';
@@ -51,21 +53,69 @@ export async function getActiveSupabaseConfig(overrideUrl = '', overrideKey = ''
   return { url, anonKey, configured: Boolean(url && anonKey) };
 }
 
+function emitSyncStatus(state, detail = '') {
+  try {
+    window.dispatchEvent(
+      new CustomEvent('mangaverse-sync-status', { detail: { state, detail, at: Date.now() } })
+    );
+  } catch {}
+}
+
+function isBodySmallEnoughForKeepalive(body) {
+  if (!body) return true;
+  if (typeof body !== 'string') return false;
+  try {
+    return new Blob([body]).size < 58000;
+  } catch {
+    return body.length < 30000;
+  }
+}
+
 async function sbFetch(url, anonKey, path, options = {}) {
-  const res = await fetch(`${url}/rest/v1/${path}`, {
-    ...options,
+  const { keepalive, ...rest } = options;
+  const fetchOpts = {
+    ...rest,
     headers: {
       apikey: anonKey,
       Authorization: `Bearer ${anonKey}`,
       'Content-Type': 'application/json',
-      ...(options.headers || {}),
+      ...(rest.headers || {}),
     },
-  });
+  };
+  if (keepalive && isBodySmallEnoughForKeepalive(rest.body)) {
+    fetchOpts.keepalive = true;
+  }
+  const res = await fetch(`${url}/rest/v1/${path}`, fetchOpts);
   if (!res.ok) {
     const txt = await res.text();
     throw new Error(`Supabase (${res.status}): ${txt.slice(0, 200)}`);
   }
   return res;
+}
+
+let lastKnownRemoteSig = '';
+
+async function fetchRemoteSignature(url, anonKey) {
+  const [settingsRes, storiesRes] = await Promise.all([
+    sbFetch(url, anonKey, 'mv_kv_settings?key=eq.global_settings&select=updated_at'),
+    sbFetch(url, anonKey, 'mv_stories?select=id,updated_at'),
+  ]);
+  const sRows = await settingsRes.json();
+  const stRows = await storiesRes.json();
+  const sPart = Array.isArray(sRows) && sRows[0]?.updated_at ? sRows[0].updated_at : '';
+  const stPart = Array.isArray(stRows)
+    ? stRows
+        .map((r) => `${r.id}:${r.updated_at || ''}`)
+        .sort()
+        .join('|')
+    : '';
+  return `${sPart}##${stPart}`;
+}
+
+async function refreshRemoteSignatureQuietly(url, anonKey) {
+  try {
+    lastKnownRemoteSig = await fetchRemoteSignature(url, anonKey);
+  } catch {}
 }
 
 export async function testSupabaseConnection(urlInput = '', keyInput = '') {
@@ -170,7 +220,7 @@ function writeIdSet(key, set) {
 }
 
 // Remove stories deleted locally from Supabase too (otherwise they come back on next pull)
-async function flushPendingDeletes(url, anonKey) {
+async function flushPendingDeletes(url, anonKey, { keepalive = false } = {}) {
   const pending = readIdSet(PENDING_DELETES_KEY);
   if (!pending.size) return 0;
   const ids = Array.from(pending)
@@ -179,6 +229,7 @@ async function flushPendingDeletes(url, anonKey) {
   await sbFetch(url, anonKey, `mv_stories?id=in.(${encodeURIComponent(ids)})`, {
     method: 'DELETE',
     headers: { Prefer: 'return=minimal' },
+    keepalive,
   });
   const synced = readIdSet(SYNCED_IDS_KEY);
   pending.forEach((id) => synced.delete(id));
@@ -205,7 +256,7 @@ function buildSharedSettings(settings) {
   };
 }
 
-export async function pushSettingsToSupabase() {
+export async function pushSettingsToSupabase({ keepalive = false } = {}) {
   const { url, anonKey, configured } = await getActiveSupabaseConfig();
   if (!configured) return { ok: false };
 
@@ -220,9 +271,49 @@ export async function pushSettingsToSupabase() {
         updated_at: new Date().toISOString(),
       },
     ]),
+    keepalive,
   });
   await saveSettings({ lastSupabaseSyncAt: Date.now() }, { silent: true });
   return { ok: true, usersCount: (settings.users || []).length };
+}
+
+export async function pushSingleStoryToSupabase(storyId, { offloadToDrive = true, keepalive = false } = {}) {
+  const { url, anonKey, configured } = await getActiveSupabaseConfig();
+  if (!configured || !storyId) return { ok: false };
+
+  const st = await getStory(storyId);
+  if (!st) return { ok: false };
+
+  let prepared = st;
+  let uploadedCount = 0;
+  if (offloadToDrive && getDriveSessionStatus().connected) {
+    const off = await offloadStoryImagesToDrive(st);
+    prepared = off.story;
+    uploadedCount = off.uploadedCount;
+    if (uploadedCount > 0) {
+      await saveStory(prepared, { silent: true, preserveUpdatedAt: true });
+    }
+  }
+
+  await sbFetch(url, anonKey, 'mv_stories', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify([
+      {
+        id: prepared.id,
+        data: prepared,
+        updated_at: new Date().toISOString(),
+      },
+    ]),
+    keepalive,
+  });
+
+  const synced = readIdSet(SYNCED_IDS_KEY);
+  synced.add(prepared.id);
+  writeIdSet(SYNCED_IDS_KEY, synced);
+
+  await saveSettings({ lastSupabaseSyncAt: Date.now() }, { silent: true });
+  return { ok: true, driveImagesUploaded: uploadedCount };
 }
 
 let pushInFlightPromise = null;
@@ -299,6 +390,7 @@ export async function pushAllToSupabase({ offloadToDrive = true } = {}) {
 
     const now = Date.now();
     await saveSettings({ lastSupabaseSyncAt: now }, { silent: true });
+    await refreshRemoteSignatureQuietly(url, anonKey);
     return {
       storiesCount: rows.length,
       usersCount: (settings.users || []).length,
@@ -431,50 +523,224 @@ export async function pullAllFromSupabase({ replaceStories = true } = {}) {
   );
 
   await saveSettings({ lastSupabaseSyncAt: Date.now() }, { silent: true });
+  await refreshRemoteSignatureQuietly(url, anonKey);
   return { ok: true, empty: false, storiesCount: stories.length, localNewer };
 }
 
-let sbSettingsTimer = null;
-let sbStoryTimer = null;
+let driveCleanupDone = false;
+let driveConnectSyncInFlight = null;
+
+export async function syncNowAfterDriveConnect() {
+  if (driveConnectSyncInFlight) return driveConnectSyncInFlight;
+  driveConnectSyncInFlight = (async () => {
+    const cfg = await getActiveSupabaseConfig();
+    if (!cfg.configured || !getDriveSessionStatus().connected) {
+      return { ok: false };
+    }
+    emitSyncStatus('syncing', 'Đang đồng bộ ảnh Drive...');
+    let res = null;
+    try {
+      res = await pushAllToSupabase({ offloadToDrive: true });
+      if (!driveCleanupDone) {
+        driveCleanupDone = true;
+        try {
+          const clean = await cleanupDuplicateDriveFiles();
+          if (clean.trashedCount > 0) {
+            const { showToast } = await import('./jobs.js');
+            showToast(
+              `Đã tự động dọn ${clean.trashedCount} file trùng lặp trên Google Drive vào Thùng rác!`,
+              'info',
+              4500
+            );
+          }
+        } catch (err) {
+          console.warn('Auto Drive duplicate cleanup skipped:', err.message);
+        }
+      }
+      emitSyncStatus('synced');
+      return { ok: true, ...res };
+    } catch (err) {
+      emitSyncStatus('error', err.message);
+      throw err;
+    }
+  })().finally(() => {
+    driveConnectSyncInFlight = null;
+  });
+  return driveConnectSyncInFlight;
+}
+
+const dirtyStoryIds = new Set();
+let settingsDirty = false;
+let deletesDirty = false;
+let isFlushing = false;
+let flushTimer = null;
 let sbAutoInit = false;
+let lastRemoteCheckAt = 0;
+
+function hasDirtyWork() {
+  return settingsDirty || deletesDirty || dirtyStoryIds.size > 0;
+}
+
+function scheduleFlush(delayMs = 400) {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flushPendingSync({ keepalive: false });
+  }, delayMs);
+}
+
+async function flushPendingSync({ keepalive = false } = {}) {
+  if (isFlushing || !hasDirtyWork()) return;
+  let cfg;
+  let s;
+  try {
+    [s, cfg] = await Promise.all([getSettings(), getActiveSupabaseConfig()]);
+  } catch {
+    return;
+  }
+  if (!cfg.configured || s.autoSyncSupabase === false) return;
+
+  isFlushing = true;
+  const doSettings = settingsDirty;
+  const doDeletes = deletesDirty;
+  const storyBatch = Array.from(dirtyStoryIds);
+  settingsDirty = false;
+  deletesDirty = false;
+  dirtyStoryIds.clear();
+
+  let failedSettings = false;
+  let failedDeletes = false;
+  const failedStories = [];
+
+  if (!keepalive) emitSyncStatus('syncing');
+
+  try {
+    if (doSettings) {
+      try {
+        await pushSettingsToSupabase({ keepalive });
+      } catch (err) {
+        failedSettings = true;
+        throw err;
+      }
+    }
+
+    if (doDeletes || readIdSet(PENDING_DELETES_KEY).size > 0) {
+      try {
+        await flushPendingDeletes(cfg.url, cfg.anonKey, { keepalive });
+      } catch (err) {
+        failedDeletes = true;
+        throw err;
+      }
+    }
+
+    for (const sid of storyBatch) {
+      try {
+        await pushSingleStoryToSupabase(sid, {
+          offloadToDrive: !keepalive && getDriveSessionStatus().connected,
+          keepalive,
+        });
+      } catch (err) {
+        failedStories.push(sid);
+        throw err;
+      }
+    }
+
+    if (!keepalive) {
+      await refreshRemoteSignatureQuietly(cfg.url, cfg.anonKey);
+      emitSyncStatus('synced');
+    }
+  } catch (err) {
+    if (failedSettings) settingsDirty = true;
+    if (failedDeletes) deletesDirty = true;
+    for (const sid of failedStories) dirtyStoryIds.add(sid);
+    console.warn('Auto Supabase sync failed:', err.message);
+    if (!keepalive) {
+      emitSyncStatus('error', err.message);
+      try {
+        const { showToast } = await import('./jobs.js');
+        showToast(`Tự động đồng bộ Supabase thất bại: ${err.message}`, 'error', 6500);
+      } catch {}
+    }
+  } finally {
+    isFlushing = false;
+    if (!keepalive && hasDirtyWork()) {
+      scheduleFlush(400);
+    }
+  }
+}
+
+async function checkRemoteUpdates() {
+  if (document.visibilityState !== 'visible') return;
+  if (isFlushing || pushInFlightPromise || hasDirtyWork()) return;
+  const now = Date.now();
+  if (now - lastRemoteCheckAt < 8000) return;
+  lastRemoteCheckAt = now;
+
+  try {
+    const [s, cfg] = await Promise.all([getSettings(), getActiveSupabaseConfig()]);
+    if (!cfg.configured || s.autoSyncSupabase === false) return;
+    const remoteSig = await fetchRemoteSignature(cfg.url, cfg.anonKey);
+    if (!lastKnownRemoteSig) {
+      if (!remoteSig) return;
+      lastKnownRemoteSig = remoteSig;
+      return;
+    }
+    if (remoteSig === lastKnownRemoteSig) return;
+    if (isFlushing || pushInFlightPromise || hasDirtyWork()) return;
+
+    const pullRes = await pullAllFromSupabase({ replaceStories: true });
+    lastKnownRemoteSig = remoteSig;
+    if (pullRes?.ok && !pullRes.empty) {
+      window.dispatchEvent(new CustomEvent('mangaverse-remote-synced', { detail: pullRes }));
+    }
+  } catch (err) {
+    console.warn('Background remote check skipped:', err.message);
+  }
+}
 
 export function initAutoSupabaseSync() {
   if (sbAutoInit) return;
   sbAutoInit = true;
 
-  onDbMutated((kind) => {
+  onDbMutated((kind, entityId) => {
     if (kind === 'settings') {
-      clearTimeout(sbSettingsTimer);
-      sbSettingsTimer = setTimeout(async () => {
-        try {
-          const s = await getSettings();
-          const cfg = await getActiveSupabaseConfig();
-          if (!cfg.configured || s.autoSyncSupabase === false) return;
-          await pushSettingsToSupabase();
-        } catch (err) {
-          console.warn('Auto Supabase settings sync failed:', err.message);
-          try {
-            const { showToast } = await import('./jobs.js');
-            showToast(`Tự động đồng bộ tài khoản/cài đặt Supabase thất bại: ${err.message}`, 'error', 6500);
-          } catch {}
-        }
-      }, 350);
-    } else {
-      clearTimeout(sbStoryTimer);
-      sbStoryTimer = setTimeout(async () => {
-        try {
-          const s = await getSettings();
-          const cfg = await getActiveSupabaseConfig();
-          if (!cfg.configured || s.autoSyncSupabase === false) return;
-          await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
-        } catch (err) {
-          console.warn('Auto Supabase sync failed:', err.message);
-          try {
-            const { showToast } = await import('./jobs.js');
-            showToast(`Tự động đồng bộ Supabase thất bại: ${err.message}`, 'error', 6500);
-          } catch {}
-        }
-      }, 1500);
+      settingsDirty = true;
+      scheduleFlush(300);
+    } else if (kind === 'delete-story') {
+      deletesDirty = true;
+      if (entityId) dirtyStoryIds.delete(entityId);
+      scheduleFlush(250);
+    } else if (kind === 'story') {
+      if (entityId) dirtyStoryIds.add(entityId);
+      scheduleFlush(450);
     }
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (hasDirtyWork()) {
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        flushPendingSync({ keepalive: true });
+      }
+    } else if (document.visibilityState === 'visible') {
+      checkRemoteUpdates();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (hasDirtyWork()) {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      flushPendingSync({ keepalive: true });
+    }
+  });
+
+  setInterval(() => {
+    checkRemoteUpdates();
+  }, 25000);
 }

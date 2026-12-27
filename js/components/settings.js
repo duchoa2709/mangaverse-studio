@@ -18,6 +18,7 @@ import {
   testSupabaseConnection,
   pushAllToSupabase,
   pullAllFromSupabase,
+  syncNowAfterDriveConnect,
 } from '../supabase-sync.js';
 
 export async function renderSettingsView(container, { onSettingsChanged }) {
@@ -205,7 +206,7 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
         <div class="row-between">
           <div>
             <h3 style="margin:0">3. 🟢 Supabase Database (Kết hợp lưu ảnh trên Google Drive)</h3>
-            <p class="muted-xs">Lưu tài khoản, phân quyền 18+, bình luận, truyện chữ & mục lục tập/chương trên Supabase (500MB miễn phí); ảnh Manga & ảnh bìa tự động đẩy sang Google Drive (15GB miễn phí).</p>
+            <p class="muted-xs">✅ Tự động đồng bộ 2 chiều theo thời gian thực khi có bất kỳ thay đổi nào (truyện, chương, bản dịch, tài khoản, phân quyền, thể loại, bình luận) — không cần bấm thủ công.</p>
           </div>
           <span class="status-pill ${sbConfig.configured ? 'done' : 'pending'}">
             ${sbConfig.configured ? 'Đã cấu hình' : 'Chưa kết nối'}
@@ -380,22 +381,28 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
       const status = await connectGoogleDrive(clientId);
       showToast(`Kết nối Google Drive thành công (${status.userEmail})!`, 'success');
 
-      // Check if an existing cloud database file exists on Google Drive
-      const existingDb = await findDriveDatabaseFile();
-      if (existingDb) {
-        if (
-          confirm(
-            `Tìm thấy bản Database đã lưu trên Google Drive (${existingDb.name}). Bạn có muốn tải toàn bộ dữ liệu từ Google Drive về trình duyệt này ngay không?`
-          )
-        ) {
-          const res = await loadDatabaseFromGoogleDrive({ replaceLocal: true });
-          showToast(`Đã khôi phục ${res.storiesCount} truyện & toàn bộ cấu hình từ Google Drive!`, 'success', 4500);
-          window.dispatchEvent(new CustomEvent('mangaverse-auth-changed'));
-        }
+      const latestSbCfg = await getActiveSupabaseConfig();
+      if (latestSbCfg.configured) {
+        await syncNowAfterDriveConnect();
+        showToast('Đã tự động đẩy ảnh sang Google Drive, dọn file trùng và đồng bộ Supabase!', 'success', 4500);
       } else {
-        // First time connecting on this Drive -> push initial DB backup
-        await saveDatabaseToGoogleDrive();
-        showToast('Đã tạo bản lưu Database đầu tiên trên Google Drive!', 'info');
+        // Drive-only mode: check if an existing cloud database file exists on Google Drive
+        const existingDb = await findDriveDatabaseFile();
+        if (existingDb) {
+          if (
+            confirm(
+              `Tìm thấy bản Database đã lưu trên Google Drive (${existingDb.name}). Bạn có muốn tải toàn bộ dữ liệu từ Google Drive về trình duyệt này ngay không?`
+            )
+          ) {
+            const res = await loadDatabaseFromGoogleDrive({ replaceLocal: true });
+            showToast(`Đã khôi phục ${res.storiesCount} truyện & toàn bộ cấu hình từ Google Drive!`, 'success', 4500);
+            window.dispatchEvent(new CustomEvent('mangaverse-auth-changed'));
+          }
+        } else {
+          // First time connecting on this Drive -> push initial DB backup
+          await saveDatabaseToGoogleDrive();
+          showToast('Đã tạo bản lưu Database đầu tiên trên Google Drive!', 'info');
+        }
       }
 
       renderSettingsView(container, { onSettingsChanged });
@@ -499,15 +506,29 @@ export async function renderSettingsView(container, { onSettingsChanged }) {
   });
 
   container.querySelector('#saveSbBtn')?.addEventListener('click', async () => {
+    const cleanUrl = container.querySelector('#sbUrlInput').value.trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+    const cleanKey = container.querySelector('#sbKeyInput').value.trim();
+    const autoSync = container.querySelector('#autoSyncSbCheck').checked;
     await saveSettings(
       {
-        supabaseUrl: container.querySelector('#sbUrlInput').value.trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, ''),
-        supabaseAnonKey: container.querySelector('#sbKeyInput').value.trim(),
-        autoSyncSupabase: container.querySelector('#autoSyncSbCheck').checked,
+        supabaseUrl: cleanUrl,
+        supabaseAnonKey: cleanKey,
+        autoSyncSupabase: autoSync,
       },
       { silent: true }
     );
-    showToast('Đã lưu cấu hình Supabase Database!', 'success');
+    if (cleanUrl && cleanKey && autoSync) {
+      try {
+        await pullAllFromSupabase({ replaceStories: true });
+        await pushAllToSupabase({ offloadToDrive: getDriveSessionStatus().connected });
+        showToast('Đã lưu cấu hình & tự động đồng bộ 2 chiều với Supabase!', 'success', 4500);
+        window.dispatchEvent(new CustomEvent('mangaverse-auth-changed'));
+      } catch (err) {
+        showToast(`Đã lưu cấu hình, nhưng đồng bộ ngay gặp lỗi: ${err.message}`, 'warning', 5500);
+      }
+    } else {
+      showToast('Đã lưu cấu hình Supabase Database!', 'success');
+    }
     renderSettingsView(container, { onSettingsChanged });
   });
 
